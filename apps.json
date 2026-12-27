@@ -2,14 +2,14 @@
  "footage": {
   "title": "Footage",
   "about": "Copies footage from Dropbox to the SSD and the NAS.",
-  "version": "1.0",
-  "news": "First version.",
+  "version": "1.1",
+  "news": "The chat is much smarter: it understands normal sentences, remembers the conversation and looks things up before it answers. It uses Claude Sonnet 5.6 with your key, usually a few cents a message. The Telegram app opens right away.",
   "main": "footage_bot.py",
   "packages": [],
   "check": 8080,
   "files": {
-   "footage_bot.py": "ca12fb2608063686d648775305a5f8ea567c0e9ee551e16cafafe0e887ddc95d",
-   "page.html": "9fbca45af4e0ee7f7201fd96c74ec86c6758c690baee4b03de5a3a4e84815083"
+   "footage_bot.py": "ada8264a0a07436b5bfa3b81035ff3130e907ea0d3d6d8dd01c59f4e2f16c021",
+   "page.html": "1c007db3a7960d76d336e2e20137d04b3c7a2c538153bc34053e076fe6085473"
   }
  }
 }

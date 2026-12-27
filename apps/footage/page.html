@@ -31,13 +31,14 @@ form{display:flex;gap:8px}form button{flex:none}.set{padding:14px 0;border-top:1
 nav{display:flex;border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}nav button{flex:1;border:0;border-radius:0;min-height:62px;font-size:14px;color:var(--dim);padding:6px}
 nav svg{display:block;margin:0 auto 3px;width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}nav [aria-current]{color:var(--hot);font-weight:600}
 #sheet{position:absolute;inset:0;background:#000;display:flex;flex-direction:column;z-index:2}.act{display:flex;gap:10px;padding:14px 20px;border-top:1px solid var(--line)}.act .go{flex:1}#note{margin-top:18px;font-weight:600;white-space:pre-line}
+#fresh{position:absolute;top:0;left:0;right:0;height:2px;overflow:hidden;z-index:3}#fresh i{display:block;width:30%;height:100%;background:var(--hot);animation:run 1.3s ease-in-out infinite}@keyframes run{from{transform:translateX(-100%)}to{transform:translateX(340%)}}
 #off{padding:10px 20px;background:var(--red);font-weight:600}
 @media(min-width:1000px){#app{max-width:1560px;display:grid;grid-template-columns:1.15fr 1fr .9fr;grid-template-rows:auto minmax(0,1fr)}#off{grid-column:1/-1}
  .view{grid-row:2;padding:44px 40px 40px;border-left:1px solid var(--line)}#v-now{border:0}nav{display:none}#sheet{position:relative;inset:auto;grid-column:2;grid-row:2;border-left:1px solid var(--line)}#sheet .view{border:0}#v-now{grid-column:1}#v-files{grid-column:2}#v-ask{grid-column:3;padding-bottom:24px}.act{padding:16px 40px}.chips{flex-wrap:wrap;margin:0;overflow:visible}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body>
 <div id="app">
-<div id="off" role="status" hidden></div>
+<div id="fresh" aria-hidden="true" hidden><i></i></div><div id="off" role="status" hidden></div>
 <main class="view" id="v-now">
  <div id="jobs"><h1 class="dim">Connecting</h1></div>
  <div id="ready"></div><div id="waiting"></div>
@@ -85,7 +86,7 @@ function draw(){
  const A=S.apps;put('apps',!A||!A.list.length&&!A.error?'':'<h2>Apps on this Pi</h2>'+(A.list.map(x=>{const now=A.busy===x.app;return `<div class="row"><div><b>${esc(x.title)}</b><small>${now?'Installing now':x.have?(x.newer?`Version ${esc(x.version)} is new. ${esc(x.news)}`:`Version ${esc(x.have)}, up to date`):esc(x.about)}</small></div>${!now&&(x.newer||!x.have)?`<button data-app="${esc(x.app)}" data-ver="${esc(x.version)}">${x.have?'Update':'Install'}</button>`:''}</div>`}).join('')||`<p class="dim">${esc(A.error)}</p>`));
  $('end').textContent='This system can copy and check, never delete.'+(S.heat?` The Pi is at ${S.heat}°C.`:'');
  files();
- const L=$('log'),low=L.scrollHeight-L.scrollTop-L.clientHeight<60;if(put('log',S.chat.map(m=>`<div class="m ${m.who==='you'?'y':''}">${esc(m.text)}</div>`).join('')+(busy?'<div class="m dim">Thinking</div>':''))&&(low||busy))L.scrollTop=1e6;
+ const L=$('log'),low=L.scrollHeight-L.scrollTop-L.clientHeight<60;if(put('log',S.chat.map(m=>`<div class="m ${m.who==='you'?'y':''}">${esc(m.text)}</div>`).join('')+(busy||S.thinking?'<div class="m dim">Thinking</div>':''))&&(low||busy))L.scrollTop=1e6;
  if(S.setup)setup(S.setup);if(open)sheet()}
 const said={copying:'Copying now',one:'Copying one file first',asked:'One file copied. Waiting for your OK',done:'Copied',skip:'Skipped',old:'Not copied by the Pi'};
 const state=f=>f.st==='waiting'?(f.rawonly?'Waiting for the 422':'Waiting for the upload'):said[f.st]||(f.y?'Archived in '+f.y:'On the SSD only');
@@ -106,10 +107,10 @@ function setup(s){$('setup').hidden=false;const t=s.telegram,key=JSON.stringify(
  put('s-ai','<b>AI chat</b>'+(s.ai.on?(s.ai.error?`<p class="err">AI problem: ${esc(s.ai.error)}. Using simple words for now.</p>`:'<p class="dim">On</p>')+'<form data-s="ai"><button>Turn off</button></form>':'<p class="dim">Optional. With a Claude API key, the bot understands normal sentences.</p><form data-s="ai"><input type="password" name="key" aria-label="Claude API key" placeholder="Claude API key" autocomplete="off"><button>Turn on</button></form>'));
  put('s-app','<b>Telegram mini app</b><p class="dim">'+({on:'Connected. It shows this same page, only to you.',off:"Can't reach it right now. Trying again."}[s.app]||'Starts when Telegram is connected.')+'</p>')}
 let turn=0;
-async function go(p,d={}){const me=++turn;try{const r=await call(p,{...d,v:V});if(r.error)throw r;$('off').hidden=true;if(me===turn||p!=='state'){if(r.files){F=r.files;V=r.v}S=r;draw()}return r}
+async function go(p,d={}){const me=++turn;try{const r=await call(p,{...d,v:V});if(r.error)throw r;$('off').hidden=true;if(me===turn||p!=='state'){if(r.files){F=r.files;V=r.v}S=r;$('fresh').hidden=true;draw();window.PI_SAVE?.({S:{...r,files:undefined},F})}return r}
  catch(e){$('off').textContent=e?.error==='owner'?'This app only opens for its owner. Close it and open it again from your bot.':"I can't reach your Pi right now. Trying again.";$('off').hidden=false;return {}}}
 async function loop(){for(;;){if(!document.hidden)await go('state');await new Promise(r=>setTimeout(r,$('off').hidden?2000:5000))}}
-async function ask(t){if(busy||!S)return;busy=true;S.chat.push({who:'you',text:t});draw();$('log').scrollTop=1e6;busy=false;const b=$('say').lastElementChild;b.disabled=true;await go('chat',{text:t});b.disabled=false;$('log').scrollTop=1e6}
+async function ask(t){if(busy||!S)return;busy=true;S.chat.push({who:'you',text:t});draw();$('log').scrollTop=1e6;const b=$('say').lastElementChild;b.disabled=true;await go('chat',{text:t});busy=false;draw();b.disabled=false;$('log').scrollTop=1e6}
 $('nav').onclick=e=>{const b=e.target.closest('button');if(b){tab=b.dataset.k;draw();if(tab==='ask')$('log').scrollTop=1e6}};
 $('jobs').onclick=async e=>{const b=e.target.closest('button');if(b){const k=b.dataset.p;b.disabled=true;await go('press',{action:b.dataset.on==='1'?'resume':'pause',task:k});b.disabled=false;document.querySelector(`[data-p="${k}"]`)?.focus()}};
 $('apps').onclick=async e=>{const b=e.target.closest('button');if(!b)return;if(!b.sure){b.sure=1;b.textContent='Press again';return}b.disabled=true;await go('press',{action:'install',app:b.dataset.app,version:b.dataset.ver})};
@@ -123,5 +124,5 @@ $('chips').innerHTML=['Status','Is anything missing?','What can I delete?','How 
 $('chips').onclick=e=>{const b=e.target.closest('button');if(b)ask(b.textContent)};
 $('say').onsubmit=e=>{e.preventDefault();const t=$('msg').value.trim();if(t){$('msg').value='';ask(t)}};
 $('setup').onsubmit=e=>{e.preventDefault();const f=e.target,i=f.querySelector('input'),b=f.querySelector('button');if(i&&!i.value.trim())return;if(!i&&b.textContent!=='Cancel'&&!b.sure){b.sure=1;b.textContent='Press again to confirm';return}go(f.dataset.s,i?{[i.name]:i.value}:{})};
-wide.onchange=draw;tabs();loop();
+wide.onchange=draw;if(window.PI_LAST?.S){S=window.PI_LAST.S;F=window.PI_LAST.F||[];$('fresh').hidden=false}draw();loop();
 }</script></body></html>
