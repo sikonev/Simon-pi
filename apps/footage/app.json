@@ -1,9 +1,11 @@
 {
  "title": "Footage",
  "about": "Copies footage from Dropbox to the SSD and the NAS.",
- "version": "1.1",
- "news": "The chat is much smarter: it understands normal sentences, remembers the conversation and looks things up before it answers. It uses Claude Sonnet 5.6 with your key, usually a few cents a message. The Telegram app opens right away.",
+ "version": "1.2",
+ "news": "iPhone widgets: a large one with free space and your projects, and a small one about the Pi. Your page shows how the Pi is doing. You can mark a project as finished, and only then its space counts as clearable.",
  "main": "footage_bot.py",
- "packages": [],
+ "packages": [
+  "python3-pil"
+ ],
  "check": 8080
 }

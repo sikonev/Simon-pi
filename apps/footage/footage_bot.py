@@ -16,7 +16,7 @@ WHERE FILES GO
   Aerials, Audio, .drp, other files -> both
   On the NAS each project gets a folder in the current year: Backup/2027/Client - Address
 """
-import datetime, difflib, hashlib, hmac, ipaddress, json, os, re, secrets, shutil, signal
+import base64, datetime, difflib, glob, hashlib, hmac, ipaddress, json, os, re, secrets, shutil, signal
 import sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -145,6 +145,62 @@ def probe(path):
             "audio": sum(s.get("codec_type") == "audio" for s in info["streams"])}
 
 
+# ------------------------------------------------------------------ how the Pi itself is doing
+class Health:
+    """Looks every 10 seconds. Keeps the last 2 hours in 5 minute steps for the little chart."""
+    def __init__(self):
+        self.cpu, self.steps, self.now, self.last = None, [], [], self.ticks()
+        self.since = time.time()
+
+    @staticmethod
+    def read(path):
+        try:
+            with open(path) as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    def ticks(self):
+        n = [int(x) for x in (self.read("/proc/stat").split("\n")[0].split()[1:9] or [0] * 8)]
+        return sum(n), n[3] + n[4]
+
+    def look(self):
+        total, idle = self.ticks()
+        if total > self.last[0]:
+            self.cpu = max(0, min(100, 100 * (1 - (idle - self.last[1]) / (total - self.last[0]))))
+            self.now.append(self.cpu)
+        self.last = total, idle
+        if time.time() - self.since >= 300 and self.now:
+            self.steps = (self.steps + [round(sum(self.now) / len(self.now))])[-23:]
+            self.now, self.since = [], time.time()
+
+    def loop(self):
+        while True:
+            time.sleep(10)
+            try:
+                self.look()
+            except (ValueError, IndexError) as e:
+                print("Health:", e, flush=True)
+
+    def all(self):
+        mem = {l.split(":")[0]: int(l.split()[1]) * 1024 for l in self.read("/proc/meminfo").split("\n") if l.endswith("kB")}
+        heat, up = self.read("/sys/class/thermal/thermal_zone0/temp"), self.read("/proc/uptime").split()
+        fan = next((self.read(f) for f in glob.glob("/sys/devices/platform/cooling_fan/hwmon/*/fan1_input")), "")
+        card = shutil.disk_usage("/")
+        here = round(sum(self.now) / len(self.now)) if self.now else round(self.cpu or 0)
+        return {"cpu": None if self.cpu is None else round(self.cpu), "steps": self.steps + [here], "heat": round(int(heat) / 1000) if heat.isdigit() else None,
+                "mem": [mem.get("MemTotal", 0) - mem.get("MemAvailable", 0), mem.get("MemTotal", 0)], "card": [card.used, card.used + card.free],
+                "up": int(float(up[0])) if up else 0, "fan": int(fan) if fan.isdigit() else None}
+
+
+def long_text(s):
+    d, h = s // 86400, s // 3600
+    return "{} day{}".format(d, "" if d == 1 else "s") if d else "{} hr".format(h) if h else "{} min".format(s // 60)
+
+
+health = Health()
+
+
 # ------------------------------------------------------------------ memory
 class Memory:
     """Remembers every file it has seen and every copy it made."""
@@ -164,7 +220,7 @@ class Memory:
             CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, who TEXT, text TEXT, source TEXT, at REAL);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);""")
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(projects)")}
-        for column in ("only", "sub"):                # only: '' = both places. sub: a folder inside the project on the NAS
+        for column in ("only", "sub", "finished"):    # only: '' = both places. sub: a folder inside the project on the NAS. finished: you delivered it
             if column not in have:
                 self.db.execute("ALTER TABLE projects ADD COLUMN {} TEXT DEFAULT ''".format(column))
         self.db.commit()
@@ -197,6 +253,7 @@ class Bot:
         self.checking = False
         self.fresh, self.cached = 0, None             # what the page shows
         self.on_nas, self.on_ssd, self.looked = {}, set(), 0
+        self.clear, self.counted = 0, 0               # how much finished footage is on the SSD
         self.first_check = self.thinking = False
         self.stuck = {}                               # problems wait for "retry" or 30 minutes
         if not self.m.run("SELECT 1 FROM chat LIMIT 1"):
@@ -687,28 +744,50 @@ class Bot:
                         "- {}: {}".format(r["project"], count_text(r["missing"])) for r in bad) + "\nWrite \"retry\" and I'll copy them again.")
             threading.Thread(target=job, daemon=True).start()
 
-    def can_delete(self):
-        """Finished projects in Editing whose footage is safe in Backup. Only a list: you delete."""
+    def on_the_ssd(self):
+        """Copied projects that are still on the SSD: how big, safe on the NAS, and did you say it's finished?"""
         out = []
         if not (connected("editing") and connected("backup")):
             return out
         for r in self.m.run("SELECT * FROM projects WHERE status='done'"):
             name, plan = r["name"], self.plan(r["name"], "")
             top = os.path.join(PLACES["editing"], name)
-            if any(plan["left"].values()) or plan["no_archive"] or not os.path.isdir(top):
+            if not os.path.isdir(top):
                 continue
             index = self.archive_index(name)
-            if not all(os.path.basename(p) in index for p in list(plan["want"]["backup"]) + list(plan["want"]["lt"])):
-                continue
-            size, own = 0, 0
+            safe = not any(plan["left"].values()) and not plan["no_archive"] and all(
+                any(z == s for z, _ in index.get(os.path.basename(p), [])) for p, s in plan["want"]["backup"].items()) and all(
+                os.path.basename(p) in index for p in plan["want"]["lt"])
+            size = own = 0
             for folder, _, files in os.walk(top):
                 for f in files:
                     full = os.path.join(folder, f)
                     size += os.path.getsize(full)
                     own += os.path.relpath(full, top) not in plan["want"]["editing"] and not f.startswith(".")
             if size:
-                out.append({"name": name, "size": size, "own": own})
+                out.append({"name": name, "size": size, "own": own, "safe": safe, "finished": r["finished"] == "1"})
         return out
+
+    def can_delete(self):
+        """Finished by you AND safe on the NAS. Only a list: you delete."""
+        return [p for p in self.on_the_ssd() if p["safe"] and p["finished"]]
+
+    def mark(self, name, finished=True):
+        self.m.run("UPDATE projects SET finished=? WHERE name=?", "1" if finished else "0", name)
+        self.fresh = self.counted = 0
+        if not finished:
+            return "OK, {} is open again.".format(name)
+        p = next((x for x in self.on_the_ssd() if x["name"] == name), None)
+        if not p:
+            return "Marked as finished: {}. It isn't on the SSD, so there's nothing to clear.".format(name)
+        if not p["safe"]:
+            return "Marked as finished: {}. Don't delete it from the SSD yet, because the footage isn't completely on the NAS.".format(name)
+        return "Marked as finished: {}. The footage is safe on the NAS, so you can clear {} from the SSD.{}".format(name, size_text(p["size"]), self.own_files(p))
+
+    @staticmethod
+    def own_files(p):
+        return " {} in that folder {} not from Dropbox, for example exports, and {} only there.".format(
+            count_text(p["own"]), "is" if p["own"] == 1 else "are", "it's" if p["own"] == 1 else "they're") if p["own"] else ""
 
     # ---- things you can ask for. This is the full list: there is no delete.
     def do(self, action, query=""):
@@ -719,7 +798,7 @@ class Bot:
 
     def do_help(self, _):
         return ("You can write to me normally. For example:\n- status\n- projects\n- download Smith 12 Oak\n- copy Smith only to the NAS, one file first\n- skip this one\n"
-                "- how much space is left?\n- is anything missing?\n- what can I delete?\n- pause LT / resume LT\n- apps (what is installed, and updates)\n- pause / resume (everything)\n- retry\n"
+                "- how much space is left?\n- is anything missing?\n- what can I delete?\n- finished Smith (you delivered it)\n- pause LT / resume LT\n- apps (what is installed, and updates)\n- pause / resume (everything)\n- retry\n"
                 "I only copy. I never delete, move or overwrite your files.")
 
     def do_projects(self, _):
@@ -750,6 +829,9 @@ class Bot:
         lines += ["Waiting for the upload: " + r["name"] for r in self.m.run("SELECT name FROM projects WHERE status='waiting' AND in_dropbox=1")]
         lines += ["One file is copied. Should I copy the rest of {}?".format(r["name"]) for r in self.m.run("SELECT name FROM projects WHERE status='asked' AND in_dropbox=1")]
         return "\n".join(lines or ["Nothing to do right now. I'm watching Dropbox for new projects."])
+
+    def do_pi(self, _):
+        return pi_text()
 
     def do_space(self, _):
         lines = []
@@ -820,12 +902,28 @@ class Bot:
             "\nTo copy one, write \"download\" and its name." + only
 
     def do_clean(self, _):
-        rows = self.can_delete()
-        if not rows:
-            return "Nothing on the SSD is safe to delete yet."
-        return "These are done and safe on the NAS:\n" + "\n".join("- {}, {}{}".format(
-            r["name"], size_text(r["size"]), ". It also has {} of yours that I didn't copy, so check first".format(count_text(r["own"])) if r["own"] else "")
-            for r in rows) + "\nI don't delete anything. If you're finished with them, delete them in Finder."
+        rows = self.on_the_ssd()
+        go = [p for p in rows if p["safe"] and p["finished"]]
+        ask = [p for p in rows if p["safe"] and not p["finished"]]
+        wait = [p for p in rows if not p["safe"]]
+        lines = []
+        if go:
+            lines += ["You can clear {}. Finished and safe on the NAS:".format(size_text(sum(p["size"] for p in go)))] + [
+                "- {}, {}.{}".format(p["name"], size_text(p["size"]), self.own_files(p)) for p in go]
+        if ask:
+            lines += ["Safe on the NAS, but you haven't told me they're finished:"] + ["- {}, {}".format(p["name"], size_text(p["size"])) for p in ask]
+        if wait:
+            lines += ["Not completely on the NAS yet, so keep these:"] + ["- " + p["name"] for p in wait]
+        if not lines:
+            return "There are no projects on the SSD that I copied."
+        return "\n".join(lines + ["I don't delete anything. You do that in Finder."] + (["When one is delivered, write \"finished\" and its name."] if ask else []))
+
+    def do_finished(self, query):
+        names = [r["name"] for r in self.m.run("SELECT name FROM projects WHERE status='done' ORDER BY name")]
+        found = self.find(re.sub(r"(?i)\b(finished|delivered|done|mark|with|as|sent)\b", " ", query), names)
+        if not found:
+            return "Which project is finished? Write \"finished\" and its name."
+        return self.mark(found[0]) if len(found) == 1 else "Which one? Write \"finished\" and more of the name:\n" + "\n".join("- " + n for n in found[:10])
 
     def pick(self, query, verb, wish=None):
         found = self.find(query)
@@ -904,8 +1002,8 @@ class Bot:
             self.signal_encoder(signal.SIGTERM)
         return "OK, I'll leave this one to you:\n{}\nFiles I already copied stay where they are.".format(name)
 
-    def find(self, query):
-        names = self.names()
+    def find(self, query, names=None):
+        names = self.names() if names is None else names
         for n in names:
             if n.lower() == query.strip().lower():
                 return [n]
@@ -1026,6 +1124,9 @@ class Bot:
                     self.scan()
                 if time.time() - self.looked > SCAN_EVERY:
                     self.look_at_places()
+                if time.time() - self.counted > 1800:
+                    self.counted = time.time()
+                    self.clear = sum(p["size"] for p in self.can_delete())
                 self.night_check()
                 self.look_at_apps()
                 if self.work_once():
@@ -1101,12 +1202,12 @@ class Bot:
                         p[key][0] += f["path"] not in plan["left"][t]
             c = compare.get(name)
             year = self.on_nas.get(name)
-            files[name] = {"n": name, "st": status, "dbx": True, "ssd": name in self.on_ssd, "nas": bool(year), "sub": r["sub"] or "", "y": year or (r["year"] if status in ("copying", "one") else None),
+            files[name] = {"n": name, "st": status, "dbx": True, "ssd": name in self.on_ssd, "nas": bool(year), "sub": r["sub"] or "", "fin": r["finished"] == "1", "y": year or (r["year"] if status in ("copying", "one") else None),
                            "size": sum(f["size"] for f in mine), "count": len(mine), "parts": sorted(parts.values(), key=lambda p: PARTS.index(p["k"])),
                            "miss": [c["missing"], c["total"]] if c else None, "rawonly": bool(plan["raw"] and not plan["want"]["editing"])}
             if status == "waiting":
                 waiting.append({"n": name, "why": "The 422 isn't in Dropbox yet" if files[name]["rawonly"] else "Waiting for the upload to finish"})
-            if (status == "done" or (status == "copying" and "ready" in r["told"])) and name in self.on_ssd:
+            if (status == "done" or (status == "copying" and "ready" in r["told"])) and name in self.on_ssd and r["finished"] != "1":
                 what = [p for p in ("422", "HQ", "MOV clips", "ELQ") if parts.get(p, {"ssd": [0, 0]})["ssd"][1]]
                 ready.append({"n": name, "what": (what[0] if what else "Footage") + " on the SSD"})
             one = self.one_file(plan) if status == "one" else None
@@ -1160,13 +1261,8 @@ class Bot:
             rooms[t] = {"free": room.free, "total": room.total} if room else None
         d = self.dropbox_space
         rooms["dropbox"] = {"free": d["free"], "total": d["total"]} if d and d.get("free") is not None and d.get("total") else None
-        try:
-            with open("/sys/class/thermal/thermal_zone0/temp") as f:
-                heat = round(int(f.read()) / 1000)
-        except (OSError, ValueError):
-            heat = None
-        out = {"jobs": self.jobs(), "ready": view["ready"], "waiting": view["waiting"], "rooms": rooms, "v": view["v"], "heat": heat,
-               "dropbox_error": bool(self.dropbox_error), "scanned": self.last_scan,
+        out = {"jobs": self.jobs(), "ready": view["ready"], "waiting": view["waiting"], "rooms": rooms, "v": view["v"], "pi": health.all(),
+               "clear": self.clear, "dropbox_error": bool(self.dropbox_error), "scanned": self.last_scan,
                "checking": self.checking, "thinking": self.thinking, "compared": float(self.m.get("compared", "0")),
                "missing": [dict(r) for r in self.m.run("SELECT project,total,missing FROM compare WHERE missing>0 AND project NOT IN "
                    "(SELECT name FROM projects WHERE status IN ('copying','one','waiting')) ORDER BY project")],
@@ -1234,6 +1330,63 @@ class Bot:
         x = a["apps"][found[0]]
         return self.offer_app(found[0], x) if x["newer"] or not x["have"] else "{} is up to date.".format(x["title"])
 
+    # ---- the iPhone widget
+    def widget_picture(self, data):
+        import widget
+        if data.get("kind") == "pi":
+            size = [min(600, max(120, int(data.get(k) or 158))) for k in ("w", "h")]
+            h = health.all()
+            return widget.draw_pi(size[0], size[1], dict(h, up=long_text(h["up"])))
+        family = data.get("family") if data.get("family") in ("small", "medium", "large") else "large"
+        size = [min(600, max(120, int(data.get(k) or n))) for k, n in (("w", 338), ("h", 354))]
+        s = self.state({"v": self.view()["v"]})
+        def room(name, key):
+            r = s["rooms"].get(key)
+            num, unit = size_text(r["free"]).split() if r else ("–", "")
+            return {"name": name, "num": num, "unit": unit, "used": 1 - r["free"] / r["total"] if r and r["total"] else 0}
+        two = lambda n: tuple(x.strip() for x in n.split(" - ", 1)) if " - " in n else (n, "")
+        clock = lambda t: time.strftime("%I:%M %p", time.localtime(t)).lstrip("0")
+        busy = [j for j in s["jobs"] if j["on"]]
+        left = [j["left"] for j in busy if j["left"]]
+        done = "about " + clock(time.time() + max(left)) if left and len(left) == len(busy) else ""
+        ready, waiting = [x["n"] for x in s["ready"]], s["waiting"]
+        if busy:
+            title, rows = {"editing": "Copying to SSD", "backup": "Copying to NAS", "lt": "Making LT"}[busy[0]["t"]], [two(busy[0]["n"])] + [two(n) for n in ready if n != busy[0]["n"]]
+        elif ready:
+            title, rows = "Ready to edit", [two(n) for n in ready]
+        elif waiting:
+            title, rows = "On the way", [two(w["n"]) for w in waiting]
+        else:
+            last = self.m.run("SELECT project, MAX(at) t FROM copies WHERE how IN ('copied','LT') GROUP BY project ORDER BY t DESC LIMIT 4")
+            day = lambda t: "today, " + clock(t) if time.localtime(t)[:3] == time.localtime()[:3] else time.strftime("%B ", time.localtime(t)) + str(time.localtime(t)[2])
+            title, rows = ("Last copied", [(two(x["project"])[0], "{}{}".format(two(x["project"])[1] + ", " if two(x["project"])[1] else "", day(x["t"]))) for x in last]) if last else ("All quiet", [])
+        later = [w for w in waiting if title != "On the way"]
+        off = [j["t"] for j in s["jobs"] if j["off"]]
+        note = "{} ready to edit".format(len(ready)) if ready else ""
+        clear = size_text(self.clear) + " can be cleared from the SSD" if self.clear else ""
+        nxt = "Paused: " + ", ".join({"editing": "SSD", "backup": "NAS", "lt": "LT"}[t] for t in off) if off else \
+            "Next: {}, {}".format(two(later[0]["n"])[0], "waiting for the 422" if "422" in later[0]["why"] else "uploading") if later else \
+            note if busy and ready else "Watching Dropbox"
+        return widget.draw(family, size[0], size[1], {"rooms": [room("SSD", "editing"), room("Dropbox", "dropbox"), room("NAS", "backup")],
+            "clear": clear, "title": title, "when": done, "rows": rows, "empty": "No projects are waiting for you.", "next": nxt, "time": clock(time.time()),
+            "line": "{}{}".format(title, ", done " + done if done else "") if busy else clear.replace(" from the SSD", "") or nxt, "count": note})
+
+    def widget_setup(self):
+        key = self.m.get("widget_key")
+        if not key:
+            key = secrets.token_urlsafe(24)
+            self.m.set("widget_key", key)
+        try:
+            with open(E("FOOTAGE_RELAY", os.path.join(HERE, "relay.json"))) as f:
+                url = json.load(f)["url"]
+            with open(os.path.join(HERE, "widget.js"), encoding="utf-8") as f:
+                script = f.read()
+            picture = base64.b64encode(self.widget_picture({})).decode()
+        except (OSError, ValueError, KeyError, ImportError) as e:
+            print("Widget:", type(e).__name__, e, flush=True)
+            return "The widget isn't ready on this Pi yet."
+        return {"script": script.replace("@@URL@@", url).replace("@@KEY@@", key).replace("@@BOT@@", "https://t.me/" + (telegram.name or "")), "png": picture, "pi": base64.b64encode(self.widget_picture({"kind": "pi"})).decode()}
+
     # ---- the buttons on the page
     def press(self, action, data):
         name, task = str(data.get("project", "")), str(data.get("task", ""))
@@ -1252,7 +1405,9 @@ class Bot:
             if not self.checking:
                 threading.Thread(target=self.compare, daemon=True).start()
             return ""
-        if not self.project(name) or name not in self.names():
+        if action == "widget":
+            return self.widget_setup()
+        if not self.project(name) or (name not in self.names() and action not in ("finished", "open")):
             return "This project isn't in Dropbox anymore."
         if action == "look":
             with self.lock:
@@ -1267,6 +1422,8 @@ class Bot:
             self.start({"name": name, "only": (row["only"] or "") if keep else "", "sub": row["sub"] or ""})
             self.fresh = 0
             return "Started. Telegram will tell you when it's ready."
+        if action in ("finished", "open"):
+            return self.mark(name, action == "finished")
         if action == "skip":
             self.skip(name)
             return "Skipped. Files I already copied stay where they are."
@@ -1278,7 +1435,9 @@ class Bot:
 # ------------------------------------------------------------------ simple words
 STOP = set("the a an new project projects please me my to for of from and download get copy grab can you i want footage "
            "it that this last latest one скачай проект новый загрузи".split())
-WORDS = [("clean", r"\b(delete|clean|clear|remove|free up)\b|удалить|очист"),
+WORDS = [("pi", r"\b(cpu|temperature|hot|memory|the pi|processor)\b"),
+         ("finished", r"\b(finished|delivered)\b"),
+         ("clean", r"\b(delete|clean|clear|remove|free up)\b|удалить|очист"),
          ("check", r"\b(missing|check|compare|complete)\b|не хватает|проверь|сравни"),
          ("skip", r"\b(skip|ignore|don'?t (copy|download))\b|пропусти|не качай"),
          ("resume", r"\b(resume|continue|unpause)\b|продолж"),
@@ -1328,6 +1487,8 @@ How his footage works:
 - When there is no HQ, ELQ goes to both. Aerials and audio go to both.
 - RED RAW stays in Dropbox and is never copied, because he edits the colorist's ProRes 422. The 422 goes to the SSD and you make an LT version of it for the NAS.
 - The project folder on the NAS is made by itself when copying starts, with the project's Dropbox name. One more folder inside it, such as Footage, is possible.
+- Space on the SSD can be cleared when two things are true: the footage is completely on the NAS, and he told you the project is finished (delivered). You can't see his mail,
+  so you don't know about deliveries by yourself. His own files in a project folder, such as exports, are not on the NAS, so mention them.
 - You only copy. You cannot delete, move, rename or overwrite files, and you cannot make an empty folder. If he wants that, say so and tell him what you can do or that he can do it in Finder.
 
 How to work:
@@ -1349,8 +1510,8 @@ def ai_tools():
     task = {"type": "string", "enum": ["ssd", "nas", "lt", "everything"]}
     return [
         tool("look", "Look something up. status: what is copying, making LT, waiting or paused, with time left. space: free space. projects: all projects in Dropbox and their state. "
-             "missing: result of the last comparison of Dropbox with the NAS. finished: projects on the SSD that are safely on the NAS too. apps: apps on this Pi and updates.",
-             ["what"], what={"type": "string", "enum": ["status", "space", "projects", "missing", "finished", "apps"]}),
+             "missing: result of the last comparison of Dropbox with the NAS. finished: projects on the SSD, which are safe on the NAS, which he marked as finished, and how much he can clear. apps: apps on this Pi and updates. pi: how the Pi itself is doing: processor, temperature, memory, memory card.",
+             ["what"], what={"type": "string", "enum": ["status", "space", "projects", "missing", "finished", "apps", "pi"]}),
         tool("project_details", "What is inside one project, sizes, number of files, and what is already on the SSD and the NAS", ["project"], project=project),
         tool("list_files", "File names and sizes in one Dropbox project, at most 60", ["project"], project=project,
              contains=text("Only paths with this text, such as ELQ, Aerial or C012. Leave out for all.")),
@@ -1359,10 +1520,19 @@ def ai_tools():
              one_file_first={"type": "boolean", "description": "true when he wants a test or one file first"},
              folder_inside=text("A folder inside the project folder on the NAS, only if he asked for one in this conversation")),
         tool("answer_open_question", "He said yes or no to the open question", ["yes"], yes={"type": "boolean"}),
+        tool("mark_finished", "He delivered a project or is done editing it. Only then its space on the SSD counts as clearable. finished=false opens it again.", ["project"],
+             project=project, finished={"type": "boolean"}),
         tool("skip_project", "Leave a project alone and don't copy it", ["project"], project=project),
         tool("pause", "Pause one kind of work", ["task"], task=task), tool("resume", "Continue paused work", ["task"], task=task),
         tool("retry", "Try failed copies again now"), tool("compare_now", "Compare Dropbox with the NAS again. Takes a few minutes, the result comes as a message."),
         tool("install_app", "Offer to install an app or an update on this Pi. He confirms it first.", app=text("The app's name, or empty for whatever has an update"))]
+
+
+def pi_text():
+    h = health.all()
+    return "\n".join(x for x in ["Processor: {}% busy".format(h["cpu"]) if h["cpu"] is not None else "", "Temperature: {}°C (it slows itself down from about 80)".format(h["heat"]) if h["heat"] else "",
+        "Memory: {} of {} used".format(*map(size_text, h["mem"])), "Memory card: {} of {} used".format(*map(size_text, h["card"])),
+        "Fan: {} turns a minute".format(h["fan"]) if h["fan"] is not None else "", "Running for {}".format(long_text(h["up"]))] if x)
 
 
 class NoAnswer(Exception):
@@ -1404,8 +1574,12 @@ def talk(text, b):
 
     def use(name, i):
         if name == "look":
-            return {"status": b.do_status, "space": b.do_space, "projects": b.do_projects, "finished": b.do_clean, "apps": b.do_apps,
+            return {"status": b.do_status, "space": b.do_space, "pi": lambda _: pi_text(), "projects": b.do_projects, "finished": b.do_clean, "apps": b.do_apps,
                     "missing": lambda _: b.compare_text() if b.m.get("compared") else "Not compared yet."}[i["what"]]("")
+        if name == "mark_finished":
+            done = [r["name"] for r in b.m.run("SELECT name FROM projects WHERE status='done'")]
+            found = b.find(str(i.get("project", "")), done)
+            return b.mark(found[0], i.get("finished") is not False) if len(found) == 1 else "Ask him which one: " + "; ".join(found or done)
         if name in ("project_details", "list_files", "plan_copy", "skip_project"):
             n, problem = one(str(i.get("project", "")))
             if problem:
@@ -1700,7 +1874,11 @@ def from_owner(init, token, owner, now=None):
 def relay_answer(send, ask):
     token, owner = bot.m.get("telegram_token"), bot.m.get("chat_id")
     try:
-        if not (token and from_owner(str(ask.get("init", "")), token, owner)):
+        init, key = str(ask.get("init", "")), bot.m.get("widget_key")
+        if init.startswith("widget="):                # the widget's own key: it gets the picture and nothing else
+            good = key and ask.get("path") == "widget" and hmac.compare_digest(init.encode(), "widget={}&hash=".format(key).encode())
+            out = {"png": base64.b64encode(bot.widget_picture(ask.get("data") if isinstance(ask.get("data"), dict) else {})).decode()} if good else {"error": "owner"}
+        elif not (token and from_owner(init, token, owner)):
             out = {"error": "owner"}
         else:
             data = ask.get("data")
@@ -1756,7 +1934,7 @@ def main():
     memory = Memory()
     telegram, bot = Telegram(memory), Bot(memory)
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Page)
-    for job in (bot.work_loop, bot.scan_loop, bot.encode_loop, telegram.listen, telegram.send_waiting, relay_loop):
+    for job in (bot.work_loop, bot.scan_loop, bot.encode_loop, telegram.listen, telegram.send_waiting, relay_loop, health.loop):
         threading.Thread(target=job, daemon=True).start()
     print("Footage Pi is running on port", PORT, flush=True)
     server.serve_forever()

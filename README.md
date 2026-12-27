@@ -12,3 +12,6 @@ The apps that run on my Raspberry Pi. The Pi reads `apps.json`, tells me in Tele
 3. The Pi checks each file against its fingerprint. If a new version doesn't start, the old one comes back.
 
 No passwords, keys, client names or footage belong in here. Those stay on the Pi.
+
+## Fonts
+DM Serif Display and Inter, both under the SIL Open Font License 1.1.
