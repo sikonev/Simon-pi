@@ -1,0 +1,9 @@
+{
+    "title": "Footage",
+    "about": "Copies footage from Dropbox to the SSD and the NAS.",
+    "version": "1.0",
+    "news": "First version.",
+    "main": "footage_bot.py",
+    "packages": [],
+    "check": 8080
+}

@@ -1,0 +1,15 @@
+{
+ "footage": {
+  "title": "Footage",
+  "about": "Copies footage from Dropbox to the SSD and the NAS.",
+  "version": "1.0",
+  "news": "First version.",
+  "main": "footage_bot.py",
+  "packages": [],
+  "check": 8080,
+  "files": {
+   "footage_bot.py": "ca12fb2608063686d648775305a5f8ea567c0e9ee551e16cafafe0e887ddc95d",
+   "page.html": "9fbca45af4e0ee7f7201fd96c74ec86c6758c690baee4b03de5a3a4e84815083"
+  }
+ }
+}

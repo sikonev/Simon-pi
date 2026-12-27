@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+relay.json
+*.conf
+*.login
+*.db
