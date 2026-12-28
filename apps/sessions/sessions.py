@@ -98,9 +98,14 @@ def day_text(at):
     return "{} {}".format(d.strftime("%a, %b"), d.day)
 
 
-def when_text(at):
+def clock_text(at):
+    """6 pm, 4:45 pm. Also in the Russian messages."""
     d = local(at)
-    return "{}, {}{} {}".format(day_text(at), d.hour % 12 or 12, ":{:02d}".format(d.minute) if d.minute else "", "pm" if d.hour > 11 else "am")
+    return "{}{} {}".format(d.hour % 12 or 12, ":{:02d}".format(d.minute) if d.minute else "", "pm" if d.hour > 11 else "am")
+
+
+def when_text(at):
+    return "{}, {}".format(day_text(at), clock_text(at))
 
 
 # ------------------------------------------------------------------ internet
@@ -381,10 +386,10 @@ def balance_message(c):
     n, size = b["left"], b["size"]
     if c["lang"] == "en":
         if n == 0:
-            return "We just finished your {0}-pack: {0} of {0} sessions are done. Thank you! To keep going, write to Simon and he'll set up a new pack.".format(size)
+            return "We just finished your {0}-pack: {0} of {0} sessions are done. Thank you!".format(size)
         return "Session done! You have {} session{} left{}.".format(n, "" if n == 1 else "s", " of {}".format(size) if n <= size else "")
     if n == 0:
-        return "Мы закончили твой пакет: {0} из {0} съёмок готово. Спасибо! Чтобы продолжить, напиши Семёну, и он оформит новый пакет.".format(size)
+        return "Мы закончили твой пакет: {0} из {0} съёмок готово. Спасибо!".format(size)
     return "Съёмка прошла! У тебя {} {} {}{}.".format("осталась" if shoots_ru(n) == "съёмка" else "осталось", n, shoots_ru(n), " из {}".format(size) if n <= size else "")
 
 
@@ -405,25 +410,20 @@ def pack_message(c, i, size):
         text += " Вместе с остатком у тебя теперь {} {}.".format(n, shoots_ru(n))
     elif 0 < n < size:
         text += " С учётом прошлых съёмок у тебя {} {} {}.".format("осталась" if shoots_ru(n) == "съёмка" else "осталось", n, shoots_ru(n))
-    return text + ("\n\nСледующая съёмка: {} {}, {}, {}:{:02d}.".format(d.day, MONTHS[d.month - 1], DAYS[d.weekday()], d.hour, d.minute) if d else "")
-
-
-def with_link(c, text):
-    words, link = all_videos(c)
-    return text + ('\n\n<a href="{}">{}</a>'.format(link, words) if link else "")
+    return text + ("\n\nСледующая съёмка: {} {}, {}, {}.".format(d.day, MONTHS[d.month - 1], DAYS[d.weekday()], clock_text(d.timestamp())) if d else "")
 
 
 def tell_mail(i):
     """What you sent with a button. If Telegram is away it stays here and goes out later."""
     c = data["clients"][i]
     while c.get("mail"):
-        deliver(c, with_link(c, c["mail"][0]))
+        deliver(c, c["mail"][0], all_videos(c))
         c["mail"].pop(0)
         save()
 
 
 def all_videos(c):
-    """The words and the address of the link under the balance."""
+    """The words and the address for the button under the balance."""
     f, year = c.get("year") or (c["folder"], "")
     words = ("All your {} projects".format(year) if year else "All your projects") if c["lang"] == "en" else "Все твои проекты" + (" за {} год".format(year) if year else "")
     return (words, "https://drive.google.com/drive/folders/" + f) if f else ("", "")
@@ -440,13 +440,14 @@ def reels_message(c, new, more):
     return hello + "\n\n" + "\n\n".join(parts)
 
 
-def deliver(c, text):
-    """To the client when he is turned on, otherwise to Simon."""
+def deliver(c, text, button=("", "")):
+    """To the client when he is turned on, otherwise to Simon. The button sits under the message and opens a page."""
     if c["live"] and c["token"] and c["chat"]:
-        telegram(c["token"], "sendMessage", chat_id=c["chat"], text=text, parse_mode="HTML", link_preview_options={"is_disabled": True})
+        telegram(c["token"], "sendMessage", chat_id=c["chat"], text=text, parse_mode="HTML", link_preview_options={"is_disabled": True},
+                 **({"reply_markup": {"inline_keyboard": [[{"text": button[0], "url": button[1]}]]}} if button[1] else {}))
         return True
     if c["token"]:
-        note("Test. {} would get:\n\n{}".format(c["name"], html.unescape(re.sub(r'<a href="([^"]+)">(.*?)</a>', r"\2: \1", text))))
+        note("Test. {} would get:\n\n{}".format(c["name"], html.unescape(re.sub(r'<a href="([^"]+)">(.*?)</a>', r"\2: \1", text))) + ("\n\nButton: {}\n{}".format(*button) if button[1] else ""))
     return False
 
 
@@ -478,7 +479,7 @@ def tell_balance(i):
     if any("missing" in x for x in c["sessions"].values()):
         return
     if balance(c)["left"] >= 0:
-        deliver(c, with_link(c, balance_message(c)))
+        deliver(c, balance_message(c), all_videos(c))
     for x in waiting:
         x["told"] = True
 
