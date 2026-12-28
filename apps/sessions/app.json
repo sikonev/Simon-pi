@@ -1,8 +1,8 @@
 {
  "title": "Sessions",
  "about": "Counts the shoots in your calendar for each client's pack, and sends clients their balance and new reels in Telegram. Needs Dailies 1.2, so update Dailies first.",
- "version": "1.9",
- "news": "The tile on the first page shows every client with the sessions left.",
+ "version": "2.0",
+ "news": "Every client on the first page. Tap a name under Coming up to open it, or add a new client right from your calendar.",
  "main": "sessions.py",
  "packages": [
   "python3-cryptography",
