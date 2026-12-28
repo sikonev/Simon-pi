@@ -16,8 +16,8 @@
  "footage": {
   "title": "Footage",
   "about": "Copies footage from Dropbox to the SSD and the NAS.",
-  "version": "2.1",
-  "news": "New button in each project: Only back up to the NAS, for projects you already edited.",
+  "version": "2.2",
+  "news": "A log of finished tasks with a check mark. Also from 2.1: a button to only back up a project to the NAS.",
   "main": "footage_bot.py",
   "packages": [
    "python3-pil"
@@ -25,8 +25,8 @@
   "check": 8081,
   "port": 8081,
   "files": {
-   "footage_bot.py": "46d8bd751edca767a08ce3baca2cfe158b602ca1150151b1fae5c9e4dddbc590",
-   "page.html": "7e14cf6f3cbeef73d2f9852f843a13184148379279b1641ba73387892215d784",
+   "footage_bot.py": "1945f09b9f2945472494f4025f62f0b6aa5aa807630862ff1da665e3fa64844f",
+   "page.html": "1d883327d9183ee5121c319f443b6cfb253d79ab3bb8680ed054262417ec0f50",
    "sans-bold.ttf": "5def7ff5133fe260af2142b4de58901fd637eab4e7fb86b81f1d5b48e000b17f",
    "sans.ttf": "3d3879c7b75cc9ef6efacd3651931df7aee8af2524d82a09f0f9053bf16e92f0",
    "serif-italic.ttf": "108f958ff6b8c52ecd943fc091ac009c22639229145fefeed66491554c13436b",

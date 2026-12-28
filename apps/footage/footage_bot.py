@@ -546,7 +546,7 @@ class Bot:
         lines = []
         if row["only"] == "backup":
             if not plan["left"]["lt"]:
-                lines = ["Backed up: " + name]
+                lines = ["✅ Backed up: " + name]
                 if plan["want"]["backup"]:
                     lines.append("NAS: {}, {}".format(count_text(len(plan["want"]["backup"])), size_text(sum(plan["want"]["backup"].values()))))
                 if plan["want"]["lt"]:
@@ -554,7 +554,7 @@ class Bot:
                 if plan["no_archive"]:
                     lines.append("Careful: there's HQ without an ELQ, so that footage is not on the NAS.")
         elif "ready" not in row["told"] and plan["want"]["editing"]:
-            lines = ["Ready: " + name]
+            lines = ["✅ Ready: " + name]
             for t in ("editing", "backup"):
                 if plan["want"][t]:
                     lines.append("{}: {}, {}".format(NAMES[t], count_text(len(plan["want"][t])), size_text(sum(plan["want"][t].values()))))
@@ -569,7 +569,7 @@ class Bot:
         else:
             self.m.run("UPDATE projects SET status='done', told='' WHERE name=?", name)
             if plan["want"]["lt"] and not lines:
-                lines = ["LT is done: " + name, "It's checked and on the NAS. You can delete the 422 from the SSD when you're finished."]
+                lines = ["✅ LT is done: " + name, "It's checked and on the NAS. You can delete the 422 from the SSD when you're finished."]
         if lines:
             self.tell("\n".join(lines))
         try:                                          # so the page is right at once, not only after the night check
@@ -1144,6 +1144,29 @@ class Bot:
         w = [p if i == 0 or p.isupper() or p == "422" else p[0].lower() + p[1:] for i, p in enumerate(w)]
         return w[0] if len(w) == 1 else ", ".join(w[:-1]) + " and " + w[-1] if w else ""
 
+    def history(self):
+        """The log: each finished task, newest first. "ok" means that every file is there with the right size, and every LT was checked."""
+        out = []
+        for r in self.m.run("SELECT p.*, (SELECT MAX(at) FROM copies c WHERE c.project=p.name) last FROM projects p ORDER BY last DESC LIMIT 40"):
+            name, nas = r["name"], r["only"] == "backup"
+            stuck = {k[1]: v - 1800 for k, v in self.stuck.copy().items() if k[0] == name and v > time.time()}
+            if not r["last"] and not stuck:
+                continue
+            plan, rows = self.plan(name) if nas else self.plan(name, ""), {t: [] for t in TASKS}
+            for c in self.m.run("SELECT * FROM copies WHERE project=?", name):
+                rows["lt" if c["target"] == "backup" and c["path"] in plan["want"]["lt"] else c["target"]].append(c)
+            for t in TASKS:
+                left, bad = plan["left"][t], [v for k, v in stuck.items() if k == t or t == "lt" and k in plan["left"]["lt"]]
+                if not rows[t] and not bad or nas and t == "editing" and not bad:
+                    continue                          # the 422 that only passes through isn't a task of its own
+                kept = sum(c["how"] == "kept yours" for c in rows[t])
+                state = "bad" if left and bad else "part" if left else "kept" if kept else "ok"
+                if state == "part" and r["status"] in ("copying", "waiting", "one"):
+                    continue                          # still working on it: that is shown at the top
+                out.append({"n": name, "t": t, "s": state, "files": len(rows[t]), "all": len(rows[t]) + len(left), "kept": kept,
+                            "size": sum(c["size"] for c in rows[t]), "at": max(bad if state == "bad" else [c["at"] for c in rows[t]])})
+        return sorted(out, key=lambda x: -x["at"])[:40]
+
     def view(self):
         """The slower part of the page: worked out again every few seconds."""
         if self.cached and time.time() - self.fresh < 3:
@@ -1196,7 +1219,7 @@ class Bot:
                 f["y"] = f["y"] or self.on_nas.get(name)
         files = sorted(files.values(), key=lambda f: (not f["dbx"], -int(f["y"] or 9999), f["n"].lower()))
         self.cached = {"files": files, "v": hashlib.sha256(json.dumps(files).encode()).hexdigest()[:12],
-                       "ready": ready, "waiting": waiting, "jobs": jobs}
+                       "ready": ready, "waiting": waiting, "jobs": jobs, "log": self.history()}
         return self.cached
 
     def jobs(self):
@@ -1228,7 +1251,7 @@ class Bot:
             rooms[t] = {"free": room.free, "total": room.total} if room else None
         d = self.dropbox_space
         rooms["dropbox"] = {"free": d["free"], "total": d["total"]} if d and d.get("free") is not None and d.get("total") else None
-        out = {"jobs": self.jobs(), "ready": view["ready"], "waiting": view["waiting"], "rooms": rooms, "v": view["v"],
+        out = {"jobs": self.jobs(), "ready": view["ready"], "waiting": view["waiting"], "log": view["log"], "rooms": rooms, "v": view["v"],
                "clear": self.clear, "dropbox_error": bool(self.dropbox_error), "scanned": self.last_scan,
                "checking": self.checking, "thinking": self.thinking, "compared": float(self.m.get("compared", "0")),
                "missing": [dict(r) for r in self.m.run("SELECT project,total,missing FROM compare WHERE missing>0 AND project NOT IN "
