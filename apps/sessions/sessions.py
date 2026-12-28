@@ -1469,12 +1469,12 @@ report, no value: sends him the weekly report right now, with the whole history 
 
 
 def summary():
-    on = [c for c in data["clients"].values() if c["packs"] and not c.get("hidden")]
-    low = [c["name"] for c in on if balance(c)["left"] < 2]
-    soon = next(((c, s) for i, c in data["clients"].items() for s in projects(i) if s["start"] > now() and s["start"] - now() < DAY + 2 * HOUR and answer_of(c, s) in ("yes", "no", "wait")), None)
-    answer = "{} {}".format(soon[0]["name"], {"yes": "confirmed, " + clock_text(soon[1]["start"]), "no": "can't make it", "wait": "hasn't answered"}[answer_of(*soon)]) if soon else ""
-    line = "Set it up" if not on or not data["calendar"] else "Calendar problem" if data["trouble"] and now() - data["looked"] > 6 * HOUR else answer if answer else \
-        (low[0] if len(low) == 1 else "{} clients".format(len(low))) + " almost done" if low else "sessions left"
+    here = [c for c in data["clients"].values() if not c.get("hidden")]
+    on = sorted([c for c in here if c["packs"]], key=lambda c: (balance(c)["left"], c["name"]))
+    each = ["{} {}".format(c["name"], max(0, balance(c)["left"])) for c in on] + ["{} not set".format(c["name"]) for c in here if not c["packs"]]
+    # every client with his sessions left, the lowest first. The tile has room for about three
+    line = "Set it up" if not on or not data["calendar"] else "Calendar problem" if data["trouble"] and now() - data["looked"] > 6 * HOUR else \
+        ", ".join(each if len(each) < 4 else each[:2] + ["+{}".format(len(each) - 2)])
     return {"line": line, "big": str(sum(max(0, balance(c)["left"]) for c in on)) if on else "", "ok": True, "inside": True, "piece": "calendar", "notes": data["notes"][:5], "actions": ACTIONS}
 
 
