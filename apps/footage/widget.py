@@ -82,33 +82,3 @@ def draw(family, width, height, data, scale=3):
     out = io.BytesIO()
     img.quantize(64).save(out, "PNG")
     return out.getvalue()
-
-
-def draw_pi(width, height, h, scale=3):
-    """The small one about the Pi itself: white, with the last two hours as bars."""
-    from PIL import Image, ImageDraw, ImageFont
-    S, pad = scale, 16
-    img = Image.new("RGB", (width * S, height * S), "#ffffff")
-    d = ImageDraw.Draw(img)
-    f = lambda name, size: ImageFont.truetype(os.path.join(HERE, name + ".ttf"), round(size * S))
-    ink, soft, red = "#000000", "#6b6563", "#d22a1a"
-    hot = (h["heat"] or 0) >= 75
-    d.text((pad * S, 32 * S), "Pi", font=f("serif", 22), fill=ink, anchor="ls")
-    if h["heat"]:
-        d.text(((width - pad) * S, 32 * S), "{}°C".format(h["heat"]), font=f("sans-bold", 14), fill=red if hot else ink, anchor="rs")
-    steps = ([None] * 24 + h["steps"])[-24:]
-    top, foot, w = 46, height - 60, (width - 2 * pad) / 24
-    for i, v in enumerate(steps):
-        x = (pad + i * w) * S
-        tall = max(2, (foot - top) * min(100, v) / 100) if v is not None else 2
-        d.rectangle([round(x), round((foot - tall) * S), round(x + w * S * .68), round(foot * S)], fill="#dcd8d6" if v is None else red if i == 23 else ink)
-    num = "{}%".format(h["cpu"] if h["cpu"] is not None else 0)
-    big = f("serif-italic", 30)
-    d.text((pad * S, (height - 29) * S), num, font=big, fill=red, anchor="ls")
-    d.text(((pad + 6) * S + big.getlength(num), (height - 29) * S), "busy", font=f("sans", 12), fill=soft, anchor="ls")
-    low = "Memory {}%".format(round(100 * h["mem"][0] / h["mem"][1])) if h["mem"][1] else ""
-    d.text((pad * S, (height - 12) * S), low, font=f("sans", 11), fill=soft, anchor="ls")
-    d.text(((width - pad) * S, (height - 12) * S), "up " + h["up"], font=f("sans", 11), fill=soft, anchor="rs")
-    out = io.BytesIO()
-    img.quantize(64).save(out, "PNG")
-    return out.getvalue()

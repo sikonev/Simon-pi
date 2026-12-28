@@ -1,0 +1,12 @@
+{
+ "title": "Dailies",
+ "about": "The main dashboard. Makes new apps in the chat.",
+ "version": "1.0",
+ "news": "The first version.",
+ "main": "home.py",
+ "packages": [
+  "python3-pil"
+ ],
+ "check": 8080,
+ "port": 8080
+}

@@ -1,0 +1,8 @@
+{
+ "title": "App manager",
+ "about": "Installs apps and updates after your yes.",
+ "version": "2.0",
+ "news": "The first version that can renew itself.",
+ "main": "pi_apps.py",
+ "packages": []
+}

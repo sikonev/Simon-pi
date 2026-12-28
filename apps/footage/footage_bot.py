@@ -16,8 +16,8 @@ WHERE FILES GO
   Aerials, Audio, .drp, other files -> both
   On the NAS each project gets a folder in the current year: Backup/2027/Client - Address
 """
-import base64, datetime, difflib, glob, hashlib, hmac, ipaddress, json, os, re, secrets, shutil, signal
-import sqlite3, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, datetime, difflib, hashlib, hmac, ipaddress, json, os, re, secrets, shutil, signal
+import sqlite3, subprocess, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 E = os.environ.get
@@ -27,7 +27,7 @@ SOURCE = E("FOOTAGE_SOURCE", "dropbox:/Active Projects")
 PLACES = {"editing": E("FOOTAGE_EDITING", "/mnt/footage/Editing"),
           "backup": E("FOOTAGE_BACKUP", "/mnt/footage/Backup")}
 CHECK_MOUNT = E("FOOTAGE_CHECK_MOUNT", "1") == "1"
-PORT = int(E("FOOTAGE_PORT", "8080"))
+PORT = int(E("FOOTAGE_PORT", "8081"))
 TELEGRAM = E("FOOTAGE_TELEGRAM", "https://api.telegram.org")
 CLAUDE = E("FOOTAGE_CLAUDE", "https://api.anthropic.com")
 MODEL = E("FOOTAGE_MODEL", "claude-sonnet-5-6")
@@ -35,7 +35,7 @@ MODEL = E("FOOTAGE_MODEL", "claude-sonnet-5-6")
 SCAN_EVERY = float(E("FOOTAGE_SCAN", "300"))      # look at Dropbox every 5 minutes
 WAIT_STABLE = float(E("FOOTAGE_WAIT", "1200"))    # start 20 minutes after the last upload
 NIGHT_CHECK_HOUR = 4
-APPS = E("FOOTAGE_APPS", "/var/lib/pi-apps/state.json")   # written by the app manager, pi_apps.py
+HOME_PORT = int(E("FOOTAGE_HOME", "8080"))         # the main dashboard of this Pi
 GB = 1024 ** 3                                    # counted the way the NAS and Dropbox count
 KEEP_FREE = float(E("FOOTAGE_KEEP_FREE", "20")) * GB
 LOW = {"editing": 200 * GB, "backup": 1024 * GB}  # warn below this
@@ -143,62 +143,6 @@ def probe(path):
     return {"codec": v.get("codec_name"), "profile": v.get("profile"), "frames": int(v.get("nb_frames") or 0),
             "size": (v.get("width"), v.get("height")), "rate": v.get("r_frame_rate"), "timecode": tc,
             "audio": sum(s.get("codec_type") == "audio" for s in info["streams"])}
-
-
-# ------------------------------------------------------------------ how the Pi itself is doing
-class Health:
-    """Looks every 10 seconds. Keeps the last 2 hours in 5 minute steps for the little chart."""
-    def __init__(self):
-        self.cpu, self.steps, self.now, self.last = None, [], [], self.ticks()
-        self.since = time.time()
-
-    @staticmethod
-    def read(path):
-        try:
-            with open(path) as f:
-                return f.read().strip()
-        except OSError:
-            return ""
-
-    def ticks(self):
-        n = [int(x) for x in (self.read("/proc/stat").split("\n")[0].split()[1:9] or [0] * 8)]
-        return sum(n), n[3] + n[4]
-
-    def look(self):
-        total, idle = self.ticks()
-        if total > self.last[0]:
-            self.cpu = max(0, min(100, 100 * (1 - (idle - self.last[1]) / (total - self.last[0]))))
-            self.now.append(self.cpu)
-        self.last = total, idle
-        if time.time() - self.since >= 300 and self.now:
-            self.steps = (self.steps + [round(sum(self.now) / len(self.now))])[-23:]
-            self.now, self.since = [], time.time()
-
-    def loop(self):
-        while True:
-            time.sleep(10)
-            try:
-                self.look()
-            except (ValueError, IndexError) as e:
-                print("Health:", e, flush=True)
-
-    def all(self):
-        mem = {l.split(":")[0]: int(l.split()[1]) * 1024 for l in self.read("/proc/meminfo").split("\n") if l.endswith("kB")}
-        heat, up = self.read("/sys/class/thermal/thermal_zone0/temp"), self.read("/proc/uptime").split()
-        fan = next((self.read(f) for f in glob.glob("/sys/devices/platform/cooling_fan/hwmon/*/fan1_input")), "")
-        card = shutil.disk_usage("/")
-        here = round(sum(self.now) / len(self.now)) if self.now else round(self.cpu or 0)
-        return {"cpu": None if self.cpu is None else round(self.cpu), "steps": self.steps + [here], "heat": round(int(heat) / 1000) if heat.isdigit() else None,
-                "mem": [mem.get("MemTotal", 0) - mem.get("MemAvailable", 0), mem.get("MemTotal", 0)], "card": [card.used, card.used + card.free],
-                "up": int(float(up[0])) if up else 0, "fan": int(fan) if fan.isdigit() else None}
-
-
-def long_text(s):
-    d, h = s // 86400, s // 3600
-    return "{} day{}".format(d, "" if d == 1 else "s") if d else "{} hr".format(h) if h else "{} min".format(s // 60)
-
-
-health = Health()
 
 
 # ------------------------------------------------------------------ memory
@@ -798,7 +742,7 @@ class Bot:
 
     def do_help(self, _):
         return ("You can write to me normally. For example:\n- status\n- projects\n- download Smith 12 Oak\n- copy Smith only to the NAS, one file first\n- skip this one\n"
-                "- how much space is left?\n- is anything missing?\n- what can I delete?\n- finished Smith (you delivered it)\n- pause LT / resume LT\n- apps (what is installed, and updates)\n- pause / resume (everything)\n- retry\n"
+                "- how much space is left?\n- is anything missing?\n- what can I delete?\n- finished Smith (you delivered it)\n- pause LT / resume LT\n- pause / resume (everything)\n- retry\n"
                 "I only copy. I never delete, move or overwrite your files.")
 
     def do_projects(self, _):
@@ -829,9 +773,6 @@ class Bot:
         lines += ["Waiting for the upload: " + r["name"] for r in self.m.run("SELECT name FROM projects WHERE status='waiting' AND in_dropbox=1")]
         lines += ["One file is copied. Should I copy the rest of {}?".format(r["name"]) for r in self.m.run("SELECT name FROM projects WHERE status='asked' AND in_dropbox=1")]
         return "\n".join(lines or ["Nothing to do right now. I'm watching Dropbox for new projects."])
-
-    def do_pi(self, _):
-        return pi_text()
 
     def do_space(self, _):
         lines = []
@@ -1040,7 +981,7 @@ class Bot:
     def simple(self, text):
         """Without AI: fixed words."""
         action, query = simple_words(text)
-        if action in ("download", "skip", "install"):
+        if action in ("download", "skip"):
             self.question = None
         if action == "unknown" and len(text.split()) <= 8 and self.find(text) and any(
                 len(w) > 3 and w in " ".join(self.names()).lower() for w in re.findall(r"\w+", text.lower())):
@@ -1072,9 +1013,6 @@ class Bot:
         if q["kind"] == "start":
             self.start(q)
             return "Started. I'll copy one file and then ask you." if q.get("one") else "Started{}. I'll message you when it's ready.".format(" with the rest" if q.get("rest") else "")
-        if q["kind"] == "install":
-            self.wish(q["app"], q["version"])
-            return "Installing. I'll write when it's done."
         return "Which one? Write its number."
 
     def follow_up(self, text):
@@ -1086,8 +1024,8 @@ class Bot:
             return self.settle(q, False)
         plain = re.match(r"(yes|y|yeah|yep|ok|okay|sure|да|давай|ок)\b", low) and len(low.split()) <= 6 and not re.search(
             r"\b(but|only|just|not|don'?t|first|except|wait|one|test|and|then|also|no|instead|но|только)\b|\?", low)
-        if q["kind"] in ("start", "install") and (plain or low in ("start", "go", "go ahead", "do it", "start it", "do the rest", "copy the rest", "move the rest", "the rest",
-                                                                   "continue", "looks good", "install", "install it")):
+        if q["kind"] == "start" and (plain or low in ("start", "go", "go ahead", "do it", "start it", "do the rest", "copy the rest", "move the rest", "the rest",
+                                                                   "continue", "looks good")):
             return self.settle(q, True)
         if q["kind"] == "which" and low.isdigit() and 1 <= int(low) <= len(q["names"]):
             self.question = None
@@ -1128,7 +1066,6 @@ class Bot:
                     self.counted = time.time()
                     self.clear = sum(p["size"] for p in self.can_delete())
                 self.night_check()
-                self.look_at_apps()
                 if self.work_once():
                     continue
             except Exception as e:                    # never let one bad file stop the bot
@@ -1261,82 +1198,37 @@ class Bot:
             rooms[t] = {"free": room.free, "total": room.total} if room else None
         d = self.dropbox_space
         rooms["dropbox"] = {"free": d["free"], "total": d["total"]} if d and d.get("free") is not None and d.get("total") else None
-        out = {"jobs": self.jobs(), "ready": view["ready"], "waiting": view["waiting"], "rooms": rooms, "v": view["v"], "pi": health.all(),
+        out = {"jobs": self.jobs(), "ready": view["ready"], "waiting": view["waiting"], "rooms": rooms, "v": view["v"],
                "clear": self.clear, "dropbox_error": bool(self.dropbox_error), "scanned": self.last_scan,
                "checking": self.checking, "thinking": self.thinking, "compared": float(self.m.get("compared", "0")),
                "missing": [dict(r) for r in self.m.run("SELECT project,total,missing FROM compare WHERE missing>0 AND project NOT IN "
                    "(SELECT name FROM projects WHERE status IN ('copying','one','waiting')) ORDER BY project")],
                "compared_files": self.m.run("SELECT COALESCE(SUM(total),0) n FROM compare")[0]["n"],
                "chat": [dict(r) for r in self.m.run("SELECT * FROM (SELECT id,who,text,at FROM chat ORDER BY id DESC LIMIT 40) ORDER BY id")]}
-        a = self.apps()
-        out["apps"] = a and {"list": [dict(x, app=n) for n, x in a["apps"].items()], "busy": a.get("busy", ""), "error": a.get("error", "")}
         if seen.get("v") != view["v"]:
             out["files"] = view["files"]
         return out
 
-    # ---- apps and updates. The manager (pi_apps.py) installs, and only after your yes
-    def apps(self):
-        try:
-            with open(APPS) as f:
-                a = json.load(f)
-            return a if isinstance(a.get("apps"), dict) else None
-        except (OSError, ValueError, AttributeError):
-            return None
-
-    def wish(self, app, version=""):
-        path = os.path.join(DATA, "wish.json")
-        with open(path + ".new", "w") as f:
-            json.dump({"id": secrets.token_hex(8), "app": app, "version": version}, f)
-        os.replace(path + ".new", path)
-
-    def look_at_apps(self):
-        """Tells you once about each new version, and how an installation went."""
-        a = self.apps()
-        if not a:
-            return
-        last = a.get("last") or {}
-        if last.get("at") and str(last["at"]) != self.m.get("apps_last"):
-            self.m.set("apps_last", last["at"])
-            self.tell("{} {}: {}.".format(last["title"], last["version"], last["problem"].rstrip(".")) if last.get("problem")
-                      else "{} {} is installed and running.".format(last["title"], last["version"]))
-        for name, x in a["apps"].items():
-            if x["newer"] and self.m.get("told_app:" + name) != x["version"] and not self.question:
-                self.m.set("told_app:" + name, x["version"])
-                self.tell(self.offer_app(name, x))
-                break
-
-    def offer_app(self, name, x):
-        self.question = {"kind": "install", "name": x["title"], "app": name, "version": x["version"], "at": time.time()}
-        return "\n".join(l for l in ["{} {}{}".format(x["title"], x["version"], " is new." if x["newer"] else ""), x["news"] if x["have"] else x["about"],
-                         "Your files aren't touched. A running copy starts again afterwards." if name == "footage" else "", "Install it?"] if l)
-
-    def do_apps(self, _):
-        a = self.apps()
-        if not a:
-            return "The app manager isn't running on this Pi."
-        self.wish("look")
-        lines = ["- {}: {}".format(x["title"], "{}{}".format(x["have"], ", {} is available".format(x["version"]) if x["newer"] else ", up to date") if x["have"]
-                                   else "not installed. " + x["about"]) for x in a["apps"].values()]
-        return "\n".join(["Apps:"] + lines + ["To install one, write \"install\" and its name."]) if lines else a.get("error") or "The list is empty."
-
-    def do_install(self, query):
-        a = self.apps()
-        if not a or not a["apps"]:
-            return (a or {}).get("error") or "I can't see the list of apps yet. Try again in a few minutes."
-        low = query.lower()
-        found = [n for n, x in a["apps"].items() if n in low or x["title"].lower() in low] or [n for n, x in a["apps"].items() if x["newer"]]
-        if not found:
-            return "Everything is up to date." if not re.sub(r"\W|install|update|upgrade|the|all|everything|please|it", "", low) else "I don't have an app with that name. Write \"apps\" to see the list."
-        x = a["apps"][found[0]]
-        return self.offer_app(found[0], x) if x["newer"] or not x["have"] else "{} is up to date.".format(x["title"])
+    def summary(self):
+        """One line for the main dashboard. No names, only what is going on."""
+        s = self.state({"v": self.view()["v"]})
+        busy = [j for j in s["jobs"] if j["on"]]
+        line = [{"editing": "Copying to SSD", "backup": "Copying to NAS", "lt": "Making LT"}[j["t"]] + (", {}%".format(100 * j["done"] // j["total"]) if j["total"] else "") for j in busy]
+        line += ["{} ready to edit".format(len(s["ready"]))] if s["ready"] else []
+        line += ["{} on the way".format(len(s["waiting"]))] if s["waiting"] else []
+        bad = [n + " not connected" for t, n in NAMES.items() if not s["rooms"][t]] + (["Dropbox doesn't answer"] if s["dropbox_error"] else [])
+        ssd, big = s["rooms"]["editing"], ""
+        if busy and busy[0]["total"]:
+            big, line[0] = "{}%".format(100 * busy[0]["done"] // busy[0]["total"]), line[0].split(",")[0]
+        elif s["ready"]:
+            big, line = str(len(s["ready"])), ["Ready to edit"] + line[1:]
+        elif ssd and not bad and not line:
+            big, line = size_text(ssd["free"]), ["Free on the SSD"]
+        return {"line": ". ".join(bad or line or ["Nothing to copy"]), "big": big, "ok": not bad, "bot": telegram.name}
 
     # ---- the iPhone widget
     def widget_picture(self, data):
         import widget
-        if data.get("kind") == "pi":
-            size = [min(600, max(120, int(data.get(k) or 158))) for k in ("w", "h")]
-            h = health.all()
-            return widget.draw_pi(size[0], size[1], dict(h, up=long_text(h["up"])))
         family = data.get("family") if data.get("family") in ("small", "medium", "large") else "large"
         size = [min(600, max(120, int(data.get(k) or n))) for k, n in (("w", 338), ("h", 354))]
         s = self.state({"v": self.view()["v"]})
@@ -1385,19 +1277,13 @@ class Bot:
         except (OSError, ValueError, KeyError, ImportError) as e:
             print("Widget:", type(e).__name__, e, flush=True)
             return "The widget isn't ready on this Pi yet."
-        return {"script": script.replace("@@URL@@", url).replace("@@KEY@@", key).replace("@@BOT@@", "https://t.me/" + (telegram.name or "")), "png": picture, "pi": base64.b64encode(self.widget_picture({"kind": "pi"})).decode()}
+        return {"script": script.replace("@@URL@@", url).replace("@@KEY@@", key).replace("@@BOT@@", "https://t.me/" + (telegram.name or "")), "png": picture}
 
     # ---- the buttons on the page
     def press(self, action, data):
         name, task = str(data.get("project", "")), str(data.get("task", ""))
         if action in ("pause", "resume") and task in TASKS:
             self.set_pause([task], action == "pause")
-            return ""
-        if action == "install":
-            x = ((self.apps() or {}).get("apps") or {}).get(str(data.get("app", "")))
-            if not x or x["version"] != data.get("version"):
-                return "The list has changed. Look at it again first."
-            self.wish(str(data["app"]), x["version"])
             return ""
         if action == "check":
             if not connected("backup"):
@@ -1435,8 +1321,7 @@ class Bot:
 # ------------------------------------------------------------------ simple words
 STOP = set("the a an new project projects please me my to for of from and download get copy grab can you i want footage "
            "it that this last latest one скачай проект новый загрузи".split())
-WORDS = [("pi", r"\b(cpu|temperature|hot|memory|the pi|processor)\b"),
-         ("finished", r"\b(finished|delivered)\b"),
+WORDS = [("finished", r"\b(finished|delivered)\b"),
          ("clean", r"\b(delete|clean|clear|remove|free up)\b|удалить|очист"),
          ("check", r"\b(missing|check|compare|complete)\b|не хватает|проверь|сравни"),
          ("skip", r"\b(skip|ignore|don'?t (copy|download))\b|пропусти|не качай"),
@@ -1444,8 +1329,6 @@ WORDS = [("pi", r"\b(cpu|temperature|hot|memory|the pi|processor)\b"),
          ("pause", r"\b(pause|stop|wait)\b|пауз|останов|стоп"),
          ("status", r"\b(status|progress|downloading|copying|how long|ready|what are you doing)\b|статус|сколько осталось|готов"),
          ("retry", r"\b(retry|try again)\b|попробуй|повтор"),
-         ("install", r"\b(install|upgrade|update)\b|установи|обнови"),
-         ("apps", r"\b(apps?|updates|version)\b|приложени"),
          ("space", r"\b(space|free|full|room|storage|terabytes?|tb)\b|мест"),
          ("download", r"\b(download|get|copy|grab|start)\b|скача|загруз"),
          ("projects", r"\b(projects?|list|new)\b|проект|список"),
@@ -1477,7 +1360,7 @@ def post_json(url, body, headers=None, timeout=20):
 
 
 ai_error = ""
-ABOUT = """You are the assistant on a video editor's Raspberry Pi at home. You look after his footage. You talk with him in Telegram and on his own page.
+ABOUT = """You are the footage assistant on a video editor's Raspberry Pi at home. You only look after footage. The Pi itself, its apps and updates have their own dashboard and bot. You talk with him in Telegram and on his own page.
 He writes or dictates in English or Russian, often fast, with typos and misheard words. Work out what he means from the conversation. DLQ, EOQ, LQ or "yellow Q" are ELQ.
 "Move" means copy. "The backup" is the NAS, "editing" is the SSD, "test" means one file first. Always answer in English.
 
@@ -1510,8 +1393,8 @@ def ai_tools():
     task = {"type": "string", "enum": ["ssd", "nas", "lt", "everything"]}
     return [
         tool("look", "Look something up. status: what is copying, making LT, waiting or paused, with time left. space: free space. projects: all projects in Dropbox and their state. "
-             "missing: result of the last comparison of Dropbox with the NAS. finished: projects on the SSD, which are safe on the NAS, which he marked as finished, and how much he can clear. apps: apps on this Pi and updates. pi: how the Pi itself is doing: processor, temperature, memory, memory card.",
-             ["what"], what={"type": "string", "enum": ["status", "space", "projects", "missing", "finished", "apps", "pi"]}),
+             "missing: result of the last comparison of Dropbox with the NAS. finished: projects on the SSD, which are safe on the NAS, which he marked as finished, and how much he can clear.",
+             ["what"], what={"type": "string", "enum": ["status", "space", "projects", "missing", "finished"]}),
         tool("project_details", "What is inside one project, sizes, number of files, and what is already on the SSD and the NAS", ["project"], project=project),
         tool("list_files", "File names and sizes in one Dropbox project, at most 60", ["project"], project=project,
              contains=text("Only paths with this text, such as ELQ, Aerial or C012. Leave out for all.")),
@@ -1526,13 +1409,6 @@ def ai_tools():
         tool("pause", "Pause one kind of work", ["task"], task=task), tool("resume", "Continue paused work", ["task"], task=task),
         tool("retry", "Try failed copies again now"), tool("compare_now", "Compare Dropbox with the NAS again. Takes a few minutes, the result comes as a message."),
         tool("install_app", "Offer to install an app or an update on this Pi. He confirms it first.", app=text("The app's name, or empty for whatever has an update"))]
-
-
-def pi_text():
-    h = health.all()
-    return "\n".join(x for x in ["Processor: {}% busy".format(h["cpu"]) if h["cpu"] is not None else "", "Temperature: {}°C (it slows itself down from about 80)".format(h["heat"]) if h["heat"] else "",
-        "Memory: {} of {} used".format(*map(size_text, h["mem"])), "Memory card: {} of {} used".format(*map(size_text, h["card"])),
-        "Fan: {} turns a minute".format(h["fan"]) if h["fan"] is not None else "", "Running for {}".format(long_text(h["up"]))] if x)
 
 
 class NoAnswer(Exception):
@@ -1574,7 +1450,7 @@ def talk(text, b):
 
     def use(name, i):
         if name == "look":
-            return {"status": b.do_status, "space": b.do_space, "pi": lambda _: pi_text(), "projects": b.do_projects, "finished": b.do_clean, "apps": b.do_apps,
+            return {"status": b.do_status, "space": b.do_space, "projects": b.do_projects, "finished": b.do_clean,
                     "missing": lambda _: b.compare_text() if b.m.get("compared") else "Not compared yet."}[i["what"]]("")
         if name == "mark_finished":
             done = [r["name"] for r in b.m.run("SELECT name FROM projects WHERE status='done'")]
@@ -1609,12 +1485,6 @@ def talk(text, b):
             return b.do_retry("")
         if name == "compare_now":
             return b.do_check("")
-        if name == "install_app":
-            card = b.do_install(str(i.get("app") or ""))
-            if b.question and b.question["kind"] == "install":
-                cards[:] = [card]
-                return "He sees this under your message, and it waits for his yes:\n" + card
-            return card
         return "There is no such tool."
 
     messages = []
@@ -1627,7 +1497,7 @@ def talk(text, b):
     q = before
     now = "Now: {}\nOpen question: {}\nWhat is happening: {}\nProjects in Dropbox: {}".format(
         time.strftime("%A, %B %d %Y, %I:%M %p"),
-        "none" if not q else {"start": "copy {}{}?", "install": "install {}{}?"}.get(q["kind"], "which project{}{}?").format(
+        "none" if not q else {"start": "copy {}{}?"}.get(q["kind"], "which project{}{}?").format(
             q.get("name", ""), " (the rest, after the test file)" if q.get("rest") else ""),
         b.do_status(""), json.dumps(b.names(), ensure_ascii=False))
     system = [{"type": "text", "text": ABOUT, "cache_control": {"type": "ephemeral"}}, {"type": "text", "text": now}]
@@ -1769,6 +1639,12 @@ class Telegram:
 
 
 # ------------------------------------------------------------------ dashboard
+def from_this_pi(handler):
+    """Another app on this Pi must not press buttons here."""
+    ip = handler.client_address[0]
+    return E("FOOTAGE_OWN_OK") != "1" and (ip.startswith("127.") or ip == "::1" or ip == handler.connection.getsockname()[0])
+
+
 class Page(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -1804,11 +1680,13 @@ class Page(BaseHTTPRequestHandler):
             with open(os.path.join(HERE, "page.html"), "rb") as f:
                 return self.reply(f.read(), "text/html")
         if self.path == "/api/state":
-            return self.reply(bot.state({}))
+            return self.reply({"error": "no"}, code=403) if from_this_pi(self) else self.reply(bot.state({}))
+        if self.path == "/api/summary":
+            return self.reply(bot.summary())
         self.reply({"error": "not found"}, code=404)
 
     def do_POST(self):
-        if not self.allowed() or self.headers.get("x-footage") != "1":
+        if not self.allowed() or self.headers.get("x-footage") != "1" or from_this_pi(self):
             return self.reply({"error": "no"}, code=403)
         try:
             data = json.loads(self.rfile.read(min(int(self.headers.get("content-length", 0)), 20000)) or b"{}")
@@ -1848,7 +1726,7 @@ def handle(path, data, home=False):
     out = bot.state(data)
     out["said"] = said
     if home:
-        out["setup"] = {"telegram": telegram.info(), "ai": {"on": bool(bot.m.get("claude_key")), "error": ai_error}, "app": relay_state}
+        out["setup"] = {"telegram": telegram.info(), "ai": {"on": bool(bot.m.get("claude_key")), "error": ai_error}, "app": relay_state, "home": HOME_PORT}
     return out
 
 
@@ -1887,7 +1765,7 @@ def relay_answer(send, ask):
         print("App:", type(e).__name__, e, flush=True)
         out = {"error": "problem"}
     try:
-        send("/pi/answer", {"id": ask.get("id"), "out": out})
+        send("/pi/answer", {"id": ask.get("id"), "out": out, "room": "footage"})
     except (OSError, ValueError) as e:
         print("App:", type(e).__name__, flush=True)
 
@@ -1913,7 +1791,7 @@ def relay_loop():
             continue
         busy = time.time() - last < 90                # someone has the app open: answer right away
         try:
-            asks = send("/pi/poll", {"hold": busy})["asks"]
+            asks = send("/pi/poll", {"hold": busy, "room": relay.get("room", "footage")})["asks"]
             relay_state = "on"
         except (OSError, ValueError, KeyError, TypeError) as e:
             relay_state = "off"
@@ -1934,7 +1812,7 @@ def main():
     memory = Memory()
     telegram, bot = Telegram(memory), Bot(memory)
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Page)
-    for job in (bot.work_loop, bot.scan_loop, bot.encode_loop, telegram.listen, telegram.send_waiting, relay_loop, health.loop):
+    for job in (bot.work_loop, bot.scan_loop, bot.encode_loop, telegram.listen, telegram.send_waiting, relay_loop):
         threading.Thread(target=job, daemon=True).start()
     print("Footage Pi is running on port", PORT, flush=True)
     server.serve_forever()

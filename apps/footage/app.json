@@ -1,11 +1,12 @@
 {
  "title": "Footage",
  "about": "Copies footage from Dropbox to the SSD and the NAS.",
- "version": "1.2",
- "news": "iPhone widgets: a large one with free space and your projects, and a small one about the Pi. Your page shows how the Pi is doing. You can mark a project as finished, and only then its space counts as clearable.",
+ "version": "2.0",
+ "news": "Only footage now. The Pi, apps and updates moved to the main dashboard.",
  "main": "footage_bot.py",
  "packages": [
   "python3-pil"
  ],
- "check": 8080
+ "check": 8081,
+ "port": 8081
 }

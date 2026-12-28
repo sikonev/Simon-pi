@@ -1,0 +1,57 @@
+{
+ "footage": {
+  "title": "Footage",
+  "about": "Copies footage from Dropbox to the SSD and the NAS.",
+  "version": "2.0",
+  "news": "Only footage now. The Pi, apps and updates moved to the main dashboard.",
+  "main": "footage_bot.py",
+  "packages": [
+   "python3-pil"
+  ],
+  "check": 8081,
+  "port": 8081,
+  "files": {
+   "footage_bot.py": "78369faf2b0e0f0a90f2dc16cad4ff70d8effac31ebb166563573eaf69ee82aa",
+   "page.html": "393851d7961ba5311ed4c56405d7c25cf55fa3f98703bb764df971aba6212a44",
+   "sans-bold.ttf": "5def7ff5133fe260af2142b4de58901fd637eab4e7fb86b81f1d5b48e000b17f",
+   "sans.ttf": "3d3879c7b75cc9ef6efacd3651931df7aee8af2524d82a09f0f9053bf16e92f0",
+   "serif-italic.ttf": "108f958ff6b8c52ecd943fc091ac009c22639229145fefeed66491554c13436b",
+   "serif.ttf": "3c838d3c00cf2968ff87899b761fd62b370d5bd4a36a38ae1442cd6ce5b5802a",
+   "widget.js": "b161560990b9d8c5bfbc8f5660cb248e98a11a004f59d84e6803eb5aaa62f5a2",
+   "widget.py": "bb0060dadf7843366b23ac66f8ec556534c572084ef67d1af1b39e1fad736a2a"
+  }
+ },
+ "home": {
+  "title": "Dailies",
+  "about": "The main dashboard. Makes new apps in the chat.",
+  "version": "1.0",
+  "news": "The first version.",
+  "main": "home.py",
+  "packages": [
+   "python3-pil"
+  ],
+  "check": 8080,
+  "port": 8080,
+  "files": {
+   "apprun.py": "587cd21717c126f44e43b6e0c0ad5f9712cab96434b9265c3ff2249b92c34b5d",
+   "dm-bold.ttf": "8ebcec3959e3eca7cf60d4876a0408ad8a1bc8607fc876c7a55b9b1e614d4621",
+   "dm.ttf": "b677deba85c8e23af8999534c3340fbffaa1b1edad11c437e4d484579e30c9f9",
+   "home.py": "763a40bd3535814533435d427b6ea1feb74bb2aa168bcd945c8067ce6e566fc8",
+   "kit.css": "002404ae2684094ca1d005d1ba6372d89f702615854ec7b594d00e1192fc3062",
+   "page.html": "03513b4532ae5cf2bd26f9ea8e021ce748f74633f85e0aaa596e834250ca42f1",
+   "widget.js": "fcb002920d0bff26b9b54f4380a5259f9c00ebdb932ef27c7b3f9fe7e42fa81e",
+   "widget.py": "5a73f646d0f065e8ec4f97310a0bc62f010ee540f8b3fd03f6ac7f18e7493b99"
+  }
+ },
+ "system": {
+  "title": "App manager",
+  "about": "Installs apps and updates after your yes.",
+  "version": "2.0",
+  "news": "The first version that can renew itself.",
+  "main": "pi_apps.py",
+  "packages": [],
+  "files": {
+   "pi_apps.py": "10ad62696d6a6993362d5f9a7aa820b048e435026639692e15356891d8fd353b"
+  }
+ }
+}
