@@ -2,8 +2,8 @@
 """
 Sessions: how many shoots each client has left, from the calendar, and their Telegram messages.
 
-  - every evening it counts the shoots that are still in the calendar ("Video Shoot for ...")
-  - the next morning the client gets the new balance from his own bot
+  - at 9 pm it counts the shoots of the day that are still in the calendar ("Video Shoot for ...")
+  - right after that the client gets the new balance from his own bot, with a link to all his videos of the year
   - new videos in the client's Google Drive folder are sent to him as a link
   - a new client starts in test: his messages come to you and not to him, until you turn him on
 
@@ -23,7 +23,7 @@ GOOGLE_LOGIN = E("SESSIONS_LOGIN", "https://oauth2.googleapis.com/token")
 DRIVE = E("SESSIONS_DRIVE", "https://www.googleapis.com/drive/v3/files")
 CALENDAR = re.compile(E("SESSIONS_CALENDAR", r"https://calendar\.google\.com/calendar/ical/[^/\s]+/private-[^/\s]+/basic\.ics"))
 FOLDER = "application/vnd.google-apps.folder"
-EVENING, MORNING, NIGHT = (22, 30), (10, 0), 21        # count at 10:30 pm, write to clients from 10 am until 9 pm
+EVENING, MORNING, NIGHT, LATE = (21, 0), (9, 0), 21, 23   # count and tell at 9 pm (a later shoot when it ends, until 11 pm). New reels from 9 am until 9 pm
 LOOK, QUIET, HOUR, DAY = 900, 900, 3600, 86400         # look every 15 minutes; a folder must be quiet for 15 minutes
 now = time.time
 
@@ -80,12 +80,17 @@ def local(at):
 
 
 def clock_before(at, clock):
-    """The last time it was 10:30 pm (or another time of day)."""
+    """The last time it was 9 pm (or another time of day)."""
     d = local(at)
     t = d.replace(hour=clock[0], minute=clock[1], second=0, microsecond=0)
     if t > d:
         t = datetime.datetime.combine(d.date() - datetime.timedelta(days=1), datetime.time(*clock), ZONE)
     return t.timestamp()
+
+
+def due(shoot):
+    """9 pm on the day of the shoot, or its end if that's later."""
+    return max(shoot["end"], datetime.datetime.combine(local(shoot["start"]).date(), datetime.time(*EVENING), ZONE).timestamp())
 
 
 def day_text(at):
@@ -178,7 +183,7 @@ def drive_key(folder, first=""):
 
 def drive_tree(mail, top):
     """Every folder below the client's folder with the files that are directly in it."""
-    folders, level = {top: {"name": "", "files": {}}}, [top]
+    folders, level = {top: {"name": "", "files": {}, "in": ""}}, [top]
     for _ in range(8):
         below = []
         for i in range(0, len(level), 25):
@@ -192,7 +197,7 @@ def drive_tree(mail, top):
                 for f in r.get("files", []):
                     if f["mimeType"] == FOLDER:
                         if f["id"] not in folders:
-                            folders[f["id"]] = {"name": f["name"], "files": {}}
+                            folders[f["id"]] = {"name": f["name"], "files": {}, "in": next(p for p in f["parents"] if p in folders)}
                             below.append(f["id"])
                     else:
                         for p in f.get("parents", []):
@@ -205,6 +210,17 @@ def drive_tree(mail, top):
         if not level:
             break
     return folders
+
+
+def year_folder(tree, top):
+    """The newest folder that is called like a year and has something in it. The new year's one counts from its first video."""
+    full = set()
+    for f, x in tree.items():
+        while x["files"] and f and f not in full:
+            full.add(f)
+            f = tree[f]["in"]
+    years = [(x["name"].strip(), f) for f, x in tree.items() if x["in"] == top and f in full and re.fullmatch(r"20\d\d", x["name"].strip())]
+    return max(years)[::-1] if years else (top, "")
 
 
 # ------------------------------------------------------------------ the calendar
@@ -295,7 +311,7 @@ def left_text(c):
 def count():
     """Runs after each good look at the calendar."""
     t = now()
-    cutoff, shoots = clock_before(t, EVENING), {s["id"]: s for s in data["shoots"]}
+    shoots = {s["id"]: s for s in data["shoots"]}
     for i, c in data["clients"].items():
         if not c["packs"]:
             continue
@@ -313,7 +329,7 @@ def count():
                     del c["sessions"][s]
                     note("{}'s shoot on {} isn't in the calendar any more, so I gave the session back. {}.{}".format(
                         c["name"], day_text(x["start"]), left_text(c), " " + c["name"] + " already got the lower number, the next message will be right." if x.get("told") and c["live"] else ""))
-        new = [s for s in shoots.values() if s["id"] not in c["sessions"] and not s["repeats"] and c["since"] < s["end"] <= cutoff and whose(s["who"]) == i]
+        new = [s for s in shoots.values() if s["id"] not in c["sessions"] and not s["repeats"] and c["since"] < s["end"] and due(s) <= t and whose(s["who"]) == i]
         for s in new:
             c["sessions"][s["id"]] = {"start": s["start"], "end": s["end"], "counted": t, "told": False}
         if new:
@@ -324,7 +340,7 @@ def count():
             elif b["left"] < 2:
                 text += " A good moment to offer a new pack."
             if b["left"] >= 0:
-                text += " The client is told in the morning. If it didn't happen, delete it from the calendar before 10 am."
+                text += " If it didn't happen, delete it from the calendar and I give the session back."
             note(text)
     for s in shoots.values():
         if s["repeats"] and whose(s["who"]):
@@ -372,6 +388,47 @@ def balance_message(c):
     return "Съёмка прошла! У тебя {} {} {}{}.".format("осталась" if shoots_ru(n) == "съёмка" else "осталось", n, shoots_ru(n), " из {}".format(size) if n <= size else "")
 
 
+MONTHS = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()
+DAYS = "понедельник вторник среда четверг пятница суббота воскресенье".split()
+
+
+def pack_message(c, i, size):
+    """After he paid: the new pack, what he has now, and the next shoot. It's written for the moment after adding it."""
+    n, d = balance(c)["left"], next((local(x["start"]) for x in data["shoots"] if x["start"] > now() and whose(x["who"]) == i), None)
+    if c["lang"] == "en":
+        text = "Payment received, thank you! Your new pack is ready: {} session{}.".format(size, "" if size == 1 else "s")
+        if n != size and n > 0:
+            text += " You have {} session{} in total now.".format(n, "" if n == 1 else "s")
+        return text + ("\n\nNext shoot: {}.".format(when_text(d.timestamp())) if d else "")
+    text = "Оплата получена, спасибо! Новый пакет готов: {} {}.".format(size, shoots_ru(size))
+    if n > size:
+        text += " Вместе с остатком у тебя теперь {} {}.".format(n, shoots_ru(n))
+    elif 0 < n < size:
+        text += " С учётом прошлых съёмок у тебя {} {} {}.".format("осталась" if shoots_ru(n) == "съёмка" else "осталось", n, shoots_ru(n))
+    return text + ("\n\nСледующая съёмка: {} {}, {}, {}:{:02d}.".format(d.day, MONTHS[d.month - 1], DAYS[d.weekday()], d.hour, d.minute) if d else "")
+
+
+def with_link(c, text):
+    words, link = all_videos(c)
+    return text + ('\n\n<a href="{}">{}</a>'.format(link, words) if link else "")
+
+
+def tell_mail(i):
+    """What you sent with a button. If Telegram is away it stays here and goes out later."""
+    c = data["clients"][i]
+    while c.get("mail"):
+        deliver(c, with_link(c, c["mail"][0]))
+        c["mail"].pop(0)
+        save()
+
+
+def all_videos(c):
+    """The words and the address of the link under the balance."""
+    f, year = c.get("year") or (c["folder"], "")
+    words = ("All your {} projects".format(year) if year else "All your projects") if c["lang"] == "en" else "Все твои проекты" + (" за {} год".format(year) if year else "")
+    return (words, "https://drive.google.com/drive/folders/" + f) if f else ("", "")
+
+
 def reels_message(c, new, more):
     link = lambda f: '<a href="https://drive.google.com/drive/folders/{}">{}</a>'.format(f[0], html.escape(f[1] or c["name"]))
     ru, parts = c["lang"] != "en", []
@@ -408,20 +465,20 @@ def try_to(c, i, what, job):
             print(what, i, type(e).__name__, flush=True)
         c["wait"][what] = now() + (HOUR if isinstance(e, Problem) else 600)
         c["bad"][what] = str(e) if known else "something went wrong ({})".format(type(e).__name__)
-        once(what + ":" + i, isinstance(e, Problem), "{}: {} didn't work, {}. I keep trying.".format(c["name"], {"balance": "sending the balance", "reels": "looking for new reels"}[what], e))
+        once(what + ":" + i, isinstance(e, Problem), "{}: {} didn't work, {}. I keep trying.".format(c["name"], {"balance": "sending the balance", "reels": "looking for new reels", "mail": "sending your message"}[what], e))
     save()
 
 
 def tell_balance(i):
-    """The morning after. The calendar was read a moment ago, so a shoot deleted at breakfast isn't told."""
+    """Right after counting. The calendar was read a moment ago, so a shoot that was deleted isn't told."""
     c, t = data["clients"][i], now()
-    waiting = [x for x in c["sessions"].values() if not x["told"] and clock_before(t, MORNING) > x["counted"]]
-    if not waiting or local(t).hour >= NIGHT or local(t).hour < MORNING[0]:
+    waiting = [x for x in c["sessions"].values() if not x["told"]]
+    if not waiting or not MORNING[0] <= local(t).hour < LATE:
         return
     if any("missing" in x for x in c["sessions"].values()):
         return
     if balance(c)["left"] >= 0:
-        deliver(c, balance_message(c))
+        deliver(c, with_link(c, balance_message(c)))
     for x in waiting:
         x["told"] = True
 
@@ -432,6 +489,7 @@ def tell_reels(i):
         return
     c["key"] = drive_key(c["folder"], c["key"])
     tree = drive_tree(c["key"], c["folder"])
+    c["year"] = year_folder(tree, c["folder"])
     if c["files"] is None:                             # the first look: everything that is there now is old
         c["files"] = {f: sorted(x["files"]) for f, x in tree.items()}
         return
@@ -440,7 +498,7 @@ def tell_reels(i):
         fresh = set(x["files"]) - set(c["files"].get(f, []))
         if fresh and t - max(x["files"][a] for a in fresh) >= QUIET:
             (more if c["files"].get(f) else new).append((f, x["name"]))
-    if (new or more) and MORNING[0] - 1 <= local(t).hour < NIGHT:
+    if (new or more) and MORNING[0] <= local(t).hour < NIGHT:
         for a in range(0, len(new + more), 20):
             part = (new + more)[a:a + 20]
             deliver(c, reels_message(c, [f for f in part if f in new], [f for f in part if f in more]))
@@ -450,15 +508,19 @@ def tell_reels(i):
 
 
 def tick():
+    for i, c in list(data["clients"].items()):
+        if c.get("mail"):
+            with sending:
+                try_to(c, i, "mail", lambda: tell_mail(i))
     fresh = look_calendar()
     for i in list(data["clients"]):
         with sending:
             c = data["clients"].get(i)
             if not c:
                 continue
+            try_to(c, i, "reels", lambda: tell_reels(i))       # first, because it also finds the folder of the year
             if fresh:
                 try_to(c, i, "balance", lambda: tell_balance(i))
-            try_to(c, i, "reels", lambda: tell_reels(i))
 
 
 sending = threading.RLock()                            # so that a press on the page and a message never cross
@@ -470,7 +532,7 @@ def loop():
             tick()
         except Exception as e:
             print("Round:", type(e).__name__, e, flush=True)
-        # not later than just after 10:30 pm and 10 am, so that both happen on time
+        # just after 9 pm and 9 am too, so that everything happens on time
         t = now()
         soon = min(clock_before(t + DAY, c) for c in (EVENING, MORNING)) + 5
         wake.wait(max(5, min(LOOK, soon - t if soon > t else LOOK)))
@@ -552,7 +614,7 @@ def take_files(files):
                 c = data["clients"].get(i) or new_client(who)
                 set_bot(c, token, found.get("CHAT_ID"))
                 if folder and folder != c["folder"]:
-                    c.update(folder=folder_id(folder), files=None, key="")
+                    c.update(folder=folder_id(folder), files=None, key="", year=None)
                 if isinstance(found.get("greetings"), list):
                     c["hello"] = [str(g)[:300] for g in found["greetings"]][:200]
                 data["clients"][i] = c
@@ -622,6 +684,9 @@ def act(action, v, home=False, chat=False):
             if not c["packs"]:
                 c["since"] = now()
             c["packs"].append({"size": size, "used": 0, "at": now()})
+            if v.get("tell") in (True, "1") and c["token"] and c["chat"]:
+                c["mail"] = c.get("mail", []) + [pack_message(c, i, size)]
+                c["wait"].pop("mail", None)
         elif action == "left":                         # his number is right as of now. Older shoots are not counted again
             size = number(v.get("size", balance(c)["size"]), 1, 100, "The pack")
             left = number(v.get("left"), 0, size, "Left")
@@ -653,7 +718,7 @@ def act(action, v, home=False, chat=False):
             chosen = str(v.get("chat")) if str(v.get("chat")) in people else next(iter(people))
             c.update(chat=chosen, person=people[chosen], bad={})
         elif action == "folder":
-            c.update(folder=folder_id(str(v.get("link", ""))), files=None, key="", wait={})
+            c.update(folder=folder_id(str(v.get("link", ""))), files=None, key="", wait={}, year=None)
         elif action == "off":                          # nothing is lost, he can come back
             c.update(live=False, hidden=v.get("on") is not True)
         else:
@@ -672,7 +737,7 @@ def state():
         clients.append(dict(balance(c), id=i, name=c["name"], setup=not c["packs"], text=left_text(c), live=c["live"], hidden=bool(c.get("hidden")), lang=c["lang"], bot=c["bot"], chat=bool(c["chat"]), person=c["person"],
                             folder=bool(c["folder"]), folder_ok=c["files"] is not None, next=when_text(next_["start"]) if next_ else "", tonight=bool(waits),
                             past=[{"day": day_text(x["start"]), "new": n} for x, n in sorted([(x, True) for x in c["sessions"].values()] + [(x, False) for x in c["old"]], key=lambda x: -x[0]["start"])[:12]],
-                            message=balance_message(c) if c["packs"] and balance(c)["left"] >= 0 else "", bad=[b[0].upper() + b[1:] for b in c["bad"].values()]))
+                            message=balance_message(c) if c["packs"] and balance(c)["left"] >= 0 else "", link=all_videos(c)[0], renew={n: pack_message(dict(c, packs=c["packs"] + [{"size": n, "used": 0}]), i, n) for n in range(1, 13)} if c["bot"] and c["packs"] else {}, bad=[b[0].upper() + b[1:] for b in c["bad"].values()]))
     other = {}
     for s in data["shoots"]:
         if not whose(s["who"]) and s["end"] > t - 14 * DAY:
@@ -681,7 +746,7 @@ def state():
 
 
 ACTIONS = """state, no value: all clients, sessions left, last and next shoots
-pack, {"id": client name, "size": 8}: he bought another pack
+pack, {"id": client name, "size": 8, "tell": false}: the client paid for another pack. tell true also sends the client a message, only when he asks for that
 left, {"id": client name, "size": 8, "left": 3}: correct the number, as of now"""
 
 

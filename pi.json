@@ -47,8 +47,8 @@
  "sessions": {
   "title": "Sessions",
   "about": "Counts the shoots in your calendar for each client's pack, and sends clients their balance and new reels in Telegram. Needs Dailies 1.2, so update Dailies first.",
-  "version": "1.0",
-  "news": "The first version.",
+  "version": "1.1",
+  "news": "Clients get their balance at 9 pm on the day of the shoot, with a link to all their projects of the year. When you add a new pack, the client can get a message too.",
   "main": "sessions.py",
   "packages": [
    "python3-cryptography"
@@ -56,8 +56,8 @@
   "check": 8082,
   "port": 8082,
   "files": {
-   "page.html": "4cc72a2e65a9a4d4b29225e1cd3c139b7b28625c4e5030222fafcf0495eab49f",
-   "sessions.py": "82603939d4774f628b428dab180199a9ffe369c4b2da54e26ed3259c7944699c"
+   "page.html": "6bf7b515b78d592e1a7db72d42eab16a681944a46a3b3e19531fb7381a5cfb97",
+   "sessions.py": "74af399496099371991f8e4084eb0790b99cb2af0219286bd6ef195abfb1ca46"
   }
  },
  "system": {
