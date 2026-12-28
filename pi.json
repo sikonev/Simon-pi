@@ -61,7 +61,7 @@
  "sessions": {
   "title": "Sessions",
   "about": "Counts the shoots in your calendar for each client's pack, and sends clients their balance and new reels in Telegram. Needs Dailies 1.2, so update Dailies first.",
-  "version": "1.7",
+  "version": "1.8",
   "news": "Confirm adds the shoot to your calendar right away. Nothing is booked without your yes.",
   "main": "sessions.py",
   "packages": [
@@ -71,7 +71,7 @@
   "check": 8082,
   "port": 8082,
   "files": {
-   "page.html": "6f2a5c94a00401daec01ca7de392811e132f40df89c85b9947eb0cb653ac265b",
+   "page.html": "837d74558a1ee801939d598c91b28ac45071b8e704f57a6cdc799bea04b3abf6",
    "sessions.py": "447f92333eb5a1498cba82450d8bb6eab051925ea1890a8296d44ef496a4b908"
   }
  },
