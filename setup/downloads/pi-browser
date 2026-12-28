@@ -1,0 +1,10 @@
+#!/bin/bash
+# The browser on this Pi. systemd starts it, and starts it again when it's closed.
+export HOME=/mnt/extra/.browser DISPLAY=:5 XDG_RUNTIME_DIR=/run/pi-browser LANG=C.UTF-8
+unset DBUS_SESSION_BUS_ADDRESS
+for _ in $(seq 40); do [ -S /tmp/.X11-unix/X5 ] && break; sleep .5; done
+openbox --config-file /opt/pi-downloads/openbox.xml &
+rm -f "$HOME"/profile/Singleton*          # left over after a power cut. Only the browser's own lock, not a file of yours
+for c in ${PI_CHROMIUM:-chromium chromium-browser}; do command -v "$c" >/dev/null && break; done
+exec "$c" --user-data-dir="$HOME/profile" --load-extension=/opt/pi-downloads/extension --disable-features=DisableLoadExtensionCommandLineSwitch \
+  --no-first-run --no-default-browser-check --password-store=basic --disable-gpu --hide-crash-restore-bubble --restore-last-session --start-maximized $PI_EXTRA

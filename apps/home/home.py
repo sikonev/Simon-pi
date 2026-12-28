@@ -593,7 +593,7 @@ class Bot:
             self.log("you", text, source)
             self.thinking = True
             try:
-                reply = self.follow_up(text) or talk(self) or self.simple(text)
+                reply = self.follow_up(text) or self.links(text) or talk(self) or self.simple(text)
             except Exception as e:                    # never leave you without an answer
                 print("Chat:", type(e).__name__, e, flush=True)
                 reply = "Something went wrong on my side. Please write that again."
@@ -611,6 +611,18 @@ class Bot:
         if re.fullmatch(r"(yes|y|yeah|yep|ok|okay|sure|да|давай|ок)( (please|do it|make it|install it|go|go ahead|install|make))?|do it|go ahead|make it|install it|install", low):
             return self.settle(True)
         return None
+
+    def links(self, text):
+        """A message with nothing but links goes straight to Downloads, also when Claude isn't reachable."""
+        found = re.findall(r"https?://\S+", text)
+        rest = re.sub(r"https?://\S+", " ", text).lower()
+        if not found or re.sub(r"\b(please|download|get|save|this|these|it|them|link|links|to|the|ssd|pi|on|and|скачай|это)\b|[\W_]", "", rest) or "downloads" not in self.apps.insiders():
+            return None
+        try:
+            out = self.apps.ask_inside("downloads", "app", {"action": "add", "value": {"url": text}})
+        except (OSError, ValueError):
+            return "Downloads isn't answering. It starts again by itself, send the link again in a minute."
+        return out.get("error") or out["out"]["said"]
 
     def simple(self, text):
         low = text.lower()

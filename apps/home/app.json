@@ -1,8 +1,8 @@
 {
  "title": "Dailies",
  "about": "The main dashboard. Makes new apps in the chat.",
- "version": "1.3",
- "news": "Can bring you files in Telegram, such as the weekly report from Sessions.",
+ "version": "1.4",
+ "news": "Send it a link and Downloads puts the files on the SSD.",
  "main": "home.py",
  "packages": [
   "python3-pil"

@@ -1,4 +1,18 @@
 {
+ "downloads": {
+  "title": "Downloads",
+  "about": "Give it a link from Gofile, Google Drive or another site. The browser on your Pi downloads it to the SSD and you get a message when it's there. Open Pi Downloads.command on your Mac once, before or after this.",
+  "version": "1.0",
+  "news": "The first version.",
+  "main": "downloads.py",
+  "packages": [],
+  "check": 8083,
+  "port": 8083,
+  "files": {
+   "downloads.py": "97a5709461448ee4222ee86163f29da2615a4c7bd9d4223e302c37accc66b0d5",
+   "page.html": "e257ef8ec723490bfe20a7e5b9cd41d66cc5e59670cba2db689f5d9655bddfe0"
+  }
+ },
  "footage": {
   "title": "Footage",
   "about": "Copies footage from Dropbox to the SSD and the NAS.",
@@ -24,8 +38,8 @@
  "home": {
   "title": "Dailies",
   "about": "The main dashboard. Makes new apps in the chat.",
-  "version": "1.3",
-  "news": "Can bring you files in Telegram, such as the weekly report from Sessions.",
+  "version": "1.4",
+  "news": "Send it a link and Downloads puts the files on the SSD.",
   "main": "home.py",
   "packages": [
    "python3-pil"
@@ -37,9 +51,9 @@
    "apprun.py": "587cd21717c126f44e43b6e0c0ad5f9712cab96434b9265c3ff2249b92c34b5d",
    "dm-bold.ttf": "8ebcec3959e3eca7cf60d4876a0408ad8a1bc8607fc876c7a55b9b1e614d4621",
    "dm.ttf": "b677deba85c8e23af8999534c3340fbffaa1b1edad11c437e4d484579e30c9f9",
-   "home.py": "e31f44f154994704772b448290a659c98b31aa0ecbcb2b2d45ccfcc89547814f",
+   "home.py": "1dacd90517f03344f5da5d1476bb3869b7712f76e589129fae87be39145674d0",
    "kit.css": "002404ae2684094ca1d005d1ba6372d89f702615854ec7b594d00e1192fc3062",
-   "page.html": "4cc97514c9b7e03c2143905eb4766a14bbb4ab02d4cae4e6651067f93b11eff0",
+   "page.html": "0b27e7c978b3c837222955f689b2a9cd77a19793a0a9adb6a73034b83b4f0db8",
    "widget.js": "fcb002920d0bff26b9b54f4380a5259f9c00ebdb932ef27c7b3f9fe7e42fa81e",
    "widget.py": "5a73f646d0f065e8ec4f97310a0bc62f010ee540f8b3fd03f6ac7f18e7493b99"
   }

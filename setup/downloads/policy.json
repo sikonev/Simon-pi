@@ -1,0 +1,9 @@
+{
+ "DownloadDirectory": "/mnt/extra/Downloads",
+ "PromptForDownloadLocation": false,
+ "DefaultBrowserSettingEnabled": false,
+ "MetricsReportingEnabled": false,
+ "BackgroundModeEnabled": false,
+ "RestoreOnStartup": 1,
+ "BrowserSignin": 0
+}

@@ -1,0 +1,42 @@
+<style>
+form{margin:0 0 6px}form button{width:100%}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:0 0 18px}
+.c b{display:block;font-size:20px;font-weight:600;letter-spacing:-.03em;line-height:1.2}.c .bar{margin:12px 0 10px}.c p{margin:4px 0 0}.c .go{margin-top:14px;display:flex;gap:10px;flex-wrap:wrap}.c button{min-height:44px;padding:8px 18px;font-size:16px}
+.w{color:var(--bad);font-weight:500}.need{color:var(--blue);font-weight:600}
+#e,#ok{position:sticky;top:8px;z-index:3;background:var(--float);font-weight:600;border-radius:14px;padding:12px 16px;box-shadow:var(--drop)}#e{color:var(--bad)}
+summary{min-height:44px;display:flex;align-items:center;font-weight:500;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::after{content:"+";margin-left:auto;font-size:22px;color:var(--dim)}details[open]>summary::after{content:"\2212"}
+ol{padding-left:22px;margin:0 0 16px}li{margin-bottom:8px}.a{user-select:all;-webkit-user-select:all;font-weight:600}
+</style>
+<h1>Downloads</h1>
+<p id="e" role="alert" hidden></p><p id="ok" role="status" hidden></p>
+<div id="s"><p class="soft">Looking</p></div>
+<form id="f"><label>Link<input name="url" placeholder="Gofile, Google Drive or another site" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" required></label><button>Download to the SSD</button></form>
+<div id="p"></div>
+<h2>The browser on your Pi</h2>
+<p class="soft">Open it when a page needs you, or to sign in to Google once. It works at home, best on your Mac.</p>
+<p><button class="plain" id="scr">Open the browser</button></p><p class="soft" id="adr" hidden>In your browser, go to <span class="a">http://simon-pi.local:6080</span></p>
+<details><summary>Get the files on your Mac</summary><ol><li>In Finder, press Command and K.</li><li>Enter <span class="a">smb://simon-pi.local/Downloads</span> and sign in as simon.</li><li>Copy the files to your drive. The Pi never deletes them, so clear the folder yourself when you're done.</li></ol></details>
+<script>
+const $=i=>document.getElementById(i),esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let S=null,was='',t1,t2,busy=false;
+const ago=t=>{const s=Math.max(0,S.now-t);return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<129600?Math.round(s/3600)+' hr ago':Math.round(s/86400)+' days ago'};
+const bad=j=>j.bad&&j.bad.length?`<details><summary>${j.bad.length} not downloaded</summary>${j.bad.map(b=>`<p>${esc(b.name)}<br><small>${esc(b.why)}</small></p>`).join('')}</details>`:'';
+function one(j){
+ const files=j.count>1?`${j.done} of ${j.count} files. `:'',nums=j.total?`${j.got} of ${j.total}`:j.got&&j.got!=='0 MB'?`${j.got} so far`:'';
+ const line={queued:j.why||'Waiting its turn',opening:'Opening the link',stopped:'Stopped. '+nums,needs:'',room:'',getting:j.lost?'The connection dropped. It goes on by itself.':[j.speed,j.left].filter(Boolean).join(', ')||'Starting'}[j.state];
+ return `<div class="card c"><b>${esc(j.name)}</b>${j.percent!=null&&j.state!=='needs'?`<div class="bar" role="progressbar" aria-label="${esc(j.name)}" aria-valuenow="${j.percent}" aria-valuemin="0" aria-valuemax="100"><i style="width:${j.percent}%"></i></div>`:''}
+ ${j.state==='getting'||j.state==='room'?`<p>${j.percent!=null?j.percent+'%, ':''}${esc(files+nums)}</p>`:''}
+ ${j.state==='needs'?`<p class="need">${esc(j.why)}.</p>`:j.state==='room'?`<p class="w">${S.disk?`The SSD is too full. This still needs ${esc(j.need)}. Make room and it goes on by itself.`:"I can't see the SSD. It waits."}</p>`:`<p class="soft">${esc(line)}</p>`}
+ ${bad(j)}${j.waiting?'':`<div class="go">${j.state==='needs'?`<button data-scr>Open the browser</button><button class="plain" data-a="go" data-id="${esc(j.id)}">Try again</button>`:''}${j.state==='stopped'?`<button data-a="go" data-id="${esc(j.id)}">Go on</button>`:`<button class="plain" data-a="stop" data-id="${esc(j.id)}">Stop</button>`}</div>`}</div>`}
+function draw(){
+ const s=!S.ready?`<p class="w">One step is missing: open Pi Downloads.command on your Mac.</p>`:!S.disk?`<p class="w">I can't see the SSD. Check that it's plugged in, then restart the Pi.</p>`:`<div class="top"><span>${esc(S.free)} free for downloads</span></div><div class="bar" style="margin:-8px 0 20px" role="img" aria-label="${S.used}% of the SSD is used"><i style="width:${S.used}%"></i></div>`+(S.awake?'':`<p class="w">The browser on your Pi isn't running. It starts again by itself. If this stays for a few minutes, restart the Pi.</p>`);
+ const h=(S.busy.length?'<h2>Now</h2>'+S.busy.map(one).join(''):'')+(S.over.length?`<h2>Finished</h2><div class="list">${S.over.map(j=>`<div class="row"><span>${esc(j.name)}<br><small>${j.state==='done'?`${j.count>1?j.done+' files, ':''}${esc(j.got)}, ${ago(j.ended)}`:`<span class="w">${esc(j.why)}.</span>`}</small>${bad(j)}</span>${j.state==='problem'||j.bad.length?`<button class="plain" data-a="go" data-id="${esc(j.id)}">Try again</button>`:''}</div>`).join('')}</div>`:'');
+ if(s+h===was)return;was=s+h;const o=[...$('p').querySelectorAll('details')].map(d=>d.open);$('s').innerHTML=s;$('p').innerHTML=h;$('p').querySelectorAll('details').forEach((d,i)=>{if(o[i])d.open=true})}
+const say=(i,t)=>{clearTimeout(t2);$('e').hidden=$('ok').hidden=true;if(t){$(i).textContent=t;$(i).hidden=false;t2=setTimeout(()=>$(i).hidden=true,7000)}};
+async function go(a,v){try{S=await api(a,v);draw();if(S.said)say('ok',S.said);return true}catch(x){if(a!=='state'||!S)say('e',x.message)}}
+$('f').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;if(await go('add',{url:e.target.url.value}))e.target.reset();busy=false};
+const screen_=()=>{parent.postMessage({i:-1,action:'$screen'},'*');$('adr').hidden=false};
+$('scr').onclick=screen_;
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)go(b.dataset.a,{id:b.dataset.id});if(e.target.closest('[data-scr]')){screen_();$('adr').scrollIntoView({block:'center'})}});
+const loop=async()=>{clearTimeout(t1);if(!document.hidden)await go('state');t1=setTimeout(loop,S&&S.busy.length?4000:15000)};document.addEventListener('visibilitychange',()=>{if(!document.hidden)loop()});loop();
+</script>

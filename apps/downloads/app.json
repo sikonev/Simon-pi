@@ -1,0 +1,10 @@
+{
+ "title": "Downloads",
+ "about": "Give it a link from Gofile, Google Drive or another site. The browser on your Pi downloads it to the SSD and you get a message when it's there. Open Pi Downloads.command on your Mac once, before or after this.",
+ "version": "1.0",
+ "news": "The first version.",
+ "main": "downloads.py",
+ "packages": [],
+ "check": 8083,
+ "port": 8083
+}
