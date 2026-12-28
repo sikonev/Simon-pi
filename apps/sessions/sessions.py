@@ -4,6 +4,7 @@ Sessions: how many shoots each client has left, from the calendar, and their Tel
 
   - at 9 pm it counts the shoots of the day that are still in the calendar ("Video Shoot for ...")
   - right after that the client gets the new balance from his own bot, with a link to all his videos of the year
+  - 24 hours before a shoot the client is asked if it still fits, and answers with a button
   - new videos in the client's Google Drive folder are sent to him as a link
   - a new client starts in test: his messages come to you and not to him, until you turn him on
 
@@ -91,6 +92,16 @@ def clock_before(at, clock):
 def due(shoot):
     """9 pm on the day of the shoot, or its end if that's later."""
     return max(shoot["end"], datetime.datetime.combine(local(shoot["start"]).date(), datetime.time(*EVENING), ZONE).timestamp())
+
+
+def ask_time(shoot):
+    """24 hours before the shoot, but not at night."""
+    d = local(shoot["start"] - DAY)
+    if d.hour < MORNING[0]:
+        d = d.replace(hour=MORNING[0], minute=0)
+    elif d.hour >= NIGHT:
+        d = d.replace(hour=NIGHT - 1, minute=45)
+    return d.timestamp()
 
 
 def day_text(at):
@@ -295,6 +306,17 @@ def maybe(who):
     return best[1]
 
 
+def ask_key(shoot):
+    """A shoot that moved to another time is asked about again."""
+    return "{}|{}".format(shoot["id"], int(shoot["start"]))
+
+
+def answer_of(c, shoot):
+    """yes, no, wait (asked, no answer yet) or nothing."""
+    a = c.get("asks", {}).get(ask_key(shoot))
+    return (a["answer"] or "wait") if a else ""
+
+
 # ------------------------------------------------------------------ counting
 def balance(c):
     """left: over all packs. size and used: of the pack that is running now."""
@@ -335,6 +357,10 @@ def count():
                     note("{}'s shoot on {} isn't in the calendar any more, so I gave the session back. {}.{}".format(
                         c["name"], day_text(x["start"]), left_text(c), " " + c["name"] + " already got the lower number, the next message will be right." if x.get("told") and c["live"] else ""))
         new = [s for s in shoots.values() if s["id"] not in c["sessions"] and not s["repeats"] and c["since"] < s["end"] and due(s) <= t and whose(s["who"]) == i]
+        for s in new:
+            if answer_of(c, s) == "no":
+                once("no:" + ask_key(s), True, "{} said no to the shoot on {}, but it's still in your calendar. I didn't count it. If it did happen, open {} in Sessions and tap It happened.".format(c["name"], day_text(s["start"]), c["name"]))
+        new = [s for s in new if answer_of(c, s) != "no"]
         for s in new:
             c["sessions"][s["id"]] = {"start": s["start"], "end": s["end"], "counted": t, "told": False}
         if new:
@@ -397,6 +423,19 @@ MONTHS = "января февраля марта апреля мая июня и
 DAYS = "понедельник вторник среда четверг пятница суббота воскресенье".split()
 
 
+def ask_message(c, shoot):
+    d, days = local(shoot["start"]), (local(shoot["start"]).date() - local(now()).date()).days
+    if c["lang"] == "en":
+        return "{} shoot: {}. Does it still work for you?".format({0: "Today's", 1: "Tomorrow's"}.get(days, "Your next"), when_text(shoot["start"]))
+    return "{} съёмка: {} {}, {}, {}. Всё в силе?".format({0: "Сегодня", 1: "Завтра"}.get(days, "Скоро"), d.day, MONTHS[d.month - 1], DAYS[d.weekday()], clock_text(shoot["start"]))
+
+
+def ask_words(c):
+    """The two buttons, and what the message says after a tap."""
+    return {"yes": "Yes, I'll be there", "no": "No, I can't", "yes_after": "Great, see you there!", "no_after": "Got it, I'll tell Simon."} if c["lang"] == "en" else \
+        {"yes": "Да, буду", "no": "Нет, не смогу", "yes_after": "Отлично, до встречи!", "no_after": "Хорошо, передам Семёну."}
+
+
 def pack_message(c, i, size):
     """After he paid: the new pack, what he has now, and the next shoot. It's written for the moment after adding it."""
     n, d = balance(c)["left"], next((local(x["start"]) for x in data["shoots"] if x["start"] > now() and whose(x["who"]) == i), None)
@@ -440,15 +479,15 @@ def reels_message(c, new, more):
     return hello + "\n\n" + "\n\n".join(parts)
 
 
-def deliver(c, text, button=("", "")):
+def deliver(c, text, button=("", ""), choice=None):
     """To the client when he is turned on, otherwise to Simon. The button sits under the message and opens a page."""
     if c["live"] and c["token"] and c["chat"]:
-        telegram(c["token"], "sendMessage", chat_id=c["chat"], text=text, parse_mode="HTML", link_preview_options={"is_disabled": True},
-                 **({"reply_markup": {"inline_keyboard": [[{"text": button[0], "url": button[1]}]]}} if button[1] else {}))
-        return True
+        keys = [[{"text": button[0], "url": button[1]}]] if button[1] else [[{"text": a, "callback_data": b}] for a, b in choice or []]
+        return telegram(c["token"], "sendMessage", chat_id=c["chat"], text=text, parse_mode="HTML", link_preview_options={"is_disabled": True},
+                 **({"reply_markup": {"inline_keyboard": keys}} if keys else {}))
     if c["token"]:
-        note("Test. {} would get:\n\n{}".format(c["name"], html.unescape(re.sub(r'<a href="([^"]+)">(.*?)</a>', r"\2: \1", text))) + ("\n\nButton: {}\n{}".format(*button) if button[1] else ""))
-    return False
+        note("Test. {} would get:\n\n{}".format(c["name"], html.unescape(re.sub(r'<a href="([^"]+)">(.*?)</a>', r"\2: \1", text))) + ("\n\nButton: {}\n{}".format(*button) if button[1] else "\n\nButtons: {}".format(" / ".join(a for a, _ in choice)) if choice else ""))
+    return None
 
 
 def try_to(c, i, what, job):
@@ -466,7 +505,7 @@ def try_to(c, i, what, job):
             print(what, i, type(e).__name__, flush=True)
         c["wait"][what] = now() + (HOUR if isinstance(e, Problem) else 600)
         c["bad"][what] = str(e) if known else "something went wrong ({})".format(type(e).__name__)
-        once(what + ":" + i, isinstance(e, Problem), "{}: {} didn't work, {}. I keep trying.".format(c["name"], {"balance": "sending the balance", "reels": "looking for new reels", "mail": "sending your message"}[what], e))
+        once(what + ":" + i, isinstance(e, Problem), "{}: {} didn't work, {}. I keep trying.".format(c["name"], {"balance": "sending the balance", "reels": "looking for new reels", "mail": "sending your message", "ask": "sending the reminder"}[what], e))
     save()
 
 
@@ -482,6 +521,95 @@ def tell_balance(i):
         deliver(c, balance_message(c), all_videos(c))
     for x in waiting:
         x["told"] = True
+
+
+HOOK = "the buttons of this bot still go to PythonAnywhere. Open the client in Sessions and tap Move the buttons here"
+
+
+def ask_shoots(i):
+    """The reminder with Yes and No, and a word to Simon when nobody answers."""
+    c, t = data["clients"][i], now()
+    asks = c.setdefault("asks", {})
+    for k in [k for k, a in asks.items() if a["start"] < t - 30 * DAY]:
+        del asks[k]
+    for s in data["shoots"]:
+        if whose(s["who"]) != i or s["start"] <= t or not c["packs"]:
+            continue
+        a, k = asks.get(ask_key(s)), ask_key(s)
+        if not a and c.get("remind", True) and c["token"] and ask_time(s) <= t <= s["start"] - 6 * HOUR and MORNING[0] <= local(t).hour < NIGHT:
+            if c["live"] and c.get("hook"):
+                raise Problem(HOOK)
+            code, w = secrets.token_hex(6), ask_words(c)
+            m = deliver(c, ask_message(c, s), choice=[(w["yes"], "yes:" + code), (w["no"], "no:" + code)])
+            asks[k] = {"start": s["start"], "code": code, "text": ask_message(c, s), "answer": "" if m else "test", "message": (m or {}).get("message_id")}
+            save()
+        elif a and not a["answer"] and not a.get("nudged") and s["start"] - t < 4 * HOUR:
+            a["nudged"] = True
+            note("{} hasn't answered about the shoot at {} yet.".format(c["name"], when_text(s["start"])))
+
+
+def tapped(i, q):
+    """The client pressed Yes or No."""
+    c = data["clients"][i]
+    chat = str(((q.get("message") or {}).get("chat") or {}).get("id", ""))
+    what, _, code = str(q.get("data", "")).partition(":")
+    try:
+        telegram(c["token"], "answerCallbackQuery", callback_query_id=q["id"])      # stops the little clock on the button
+    except (Problem, ConnectionError):
+        pass
+    if chat != c["chat"] or what not in ("yes", "no"):
+        return
+    with sending, lock:
+        a = next((a for a in c.get("asks", {}).values() if a["code"] == code), None)
+        if not a or a["answer"]:
+            return
+        a["answer"], when = what, when_text(a["start"])
+        note("{} confirmed the shoot: {}.".format(c["name"], when) if what == "yes" else
+             "{} can't make the shoot: {}. It's still in your calendar, so move it or delete it. If you move it, I ask {} again.".format(c["name"], when, c["name"]))
+        save()
+    try:
+        telegram(c["token"], "editMessageText", chat_id=c["chat"], message_id=a["message"], text=a["text"] + "\n\n" + ask_words(c)[what + "_after"])
+    except (Problem, ConnectionError) as e:
+        print("Answer:", e, flush=True)
+
+
+def listen(i, offset, wait=25):
+    """One round of listening for taps in one client's bot."""
+    c = data["clients"][i]
+    c["hook"] = bool((telegram(c["token"], "getWebhookInfo") or {}).get("url"))
+    if c["hook"]:
+        return offset
+    for u in telegram(c["token"], "getUpdates", offset=offset, timeout=wait, allowed_updates=["callback_query"]) or []:
+        offset = u["update_id"] + 1
+        if u.get("callback_query"):
+            tapped(i, u["callback_query"])
+    return offset
+
+
+def ear(i):
+    """Listens as long as the client is turned on."""
+    offset, token = 0, data["clients"][i]["token"]
+    while data["clients"][i]["live"] and data["clients"][i]["token"] == token:
+        try:
+            offset = listen(i, offset)
+            pause = 30 if data["clients"][i]["hook"] else 0.5
+        except Exception as e:
+            print("Listen:", i, type(e).__name__, flush=True)
+            pause = 20
+        time.sleep(pause)
+    ears.pop(i, None)
+
+
+ears = {}
+
+
+def ears_loop():
+    while True:
+        for i, c in list(data["clients"].items()):
+            if c["live"] and i not in ears:
+                ears[i] = threading.Thread(target=ear, args=(i,), daemon=True)
+                ears[i].start()
+        time.sleep(2)
 
 
 def tell_reels(i):
@@ -522,6 +650,7 @@ def tick():
             try_to(c, i, "reels", lambda: tell_reels(i))       # first, because it also finds the folder of the year
             if fresh:
                 try_to(c, i, "balance", lambda: tell_balance(i))
+                try_to(c, i, "ask", lambda: ask_shoots(i))
 
 
 sending = threading.RLock()                            # so that a press on the page and a message never cross
@@ -535,7 +664,7 @@ def loop():
             print("Round:", type(e).__name__, e, flush=True)
         # just after 9 pm and 9 am too, so that everything happens on time
         t = now()
-        soon = min(clock_before(t + DAY, c) for c in (EVENING, MORNING)) + 5
+        soon = min([clock_before(t + DAY, c) for c in (EVENING, MORNING)] + [ask_time(s) for s in list(data["shoots"]) if ask_time(s) > t]) + 5
         wake.wait(max(5, min(LOOK, soon - t if soon > t else LOOK)))
         wake.clear()
 
@@ -698,7 +827,21 @@ def act(action, v, home=False, chat=False):
                 raise Problem("{} has no bot yet.".format(c["name"]))
             if v.get("on") and not c["packs"]:
                 raise Problem("First enter how many sessions {} has left.".format(c["name"]))
+            if v.get("on"):
+                c["hook"] = bool((telegram(c["token"], "getWebhookInfo") or {}).get("url"))
+                c["asks"] = {k: a for k, a in c.get("asks", {}).items() if a["answer"] != "test"}
             c["live"] = v.get("on") is True
+        elif action == "unhook":                       # his yes: from now on the taps come here
+            telegram(c["token"], "deleteWebhook")
+            c["hook"] = False
+            c["wait"].pop("ask", None)
+        elif action == "remind":
+            c["remind"] = v.get("on") is True
+        elif action == "happened":
+            for a in c.get("asks", {}).values():
+                if a["code"] == str(v.get("code")):
+                    a["answer"] = "yes"
+            count()
         elif action == "lang":
             c["lang"] = "en" if v.get("lang") == "en" else "ru"
         elif action == "bot":
@@ -734,16 +877,26 @@ def state():
     t, clients = now(), []
     for i, c in sorted(data["clients"].items(), key=lambda x: x[1]["born"]):
         next_ = next((s for s in data["shoots"] if s["end"] > t and whose(s["who"]) == i), None)
-        waits = [s for s in data["shoots"] if c["packs"] and c["since"] < s["end"] <= t and s["id"] not in c["sessions"] and whose(s["who"]) == i and not s["repeats"]]
+        nos = [s for s in data["shoots"] if c["packs"] and c["since"] < s["end"] <= t and s["id"] not in c["sessions"] and whose(s["who"]) == i and answer_of(c, s) == "no"]
+        waits = [s for s in data["shoots"] if s not in nos and c["packs"] and c["since"] < s["end"] <= t and s["id"] not in c["sessions"] and whose(s["who"]) == i and not s["repeats"]]
         clients.append(dict(balance(c), id=i, name=c["name"], setup=not c["packs"], text=left_text(c), live=c["live"], hidden=bool(c.get("hidden")), lang=c["lang"], bot=c["bot"], chat=bool(c["chat"]), person=c["person"],
-                            folder=bool(c["folder"]), folder_ok=c["files"] is not None, next=when_text(next_["start"]) if next_ else "", tonight=bool(waits),
+                            folder=bool(c["folder"]), folder_ok=c["files"] is not None, next=when_text(next_["start"]) if next_ else "", tonight=bool(waits), answer=answer_of(c, next_) if next_ else "", hook=c["live"] and bool(c.get("hook")), remind=c.get("remind", True),
+                            nos=[{"when": when_text(s["start"]), "code": c["asks"][ask_key(s)]["code"]} for s in nos],
+                            ask=ask_message(c, next_ or {"start": t + DAY}), ask_keys=[ask_words(c)["yes"], ask_words(c)["no"]],
                             past=[{"day": day_text(x["start"]), "new": n} for x, n in sorted([(x, True) for x in c["sessions"].values()] + [(x, False) for x in c["old"]], key=lambda x: -x[0]["start"])[:12]],
                             message=balance_message(c) if c["packs"] and balance(c)["left"] >= 0 else "", link=all_videos(c)[0], renew={n: pack_message(dict(c, packs=c["packs"] + [{"size": n, "used": 0}]), i, n) for n in range(1, 13)} if c["bot"] and c["packs"] else {}, bad=[b[0].upper() + b[1:] for b in c["bad"].values()]))
     other = {}
     for s in data["shoots"]:
         if not whose(s["who"]) and s["end"] > t - 14 * DAY:
             other.setdefault(plain(s["who"]), {"who": s["who"], "when": when_text(s["start"]), "maybe": maybe(s["who"])})
-    return {"clients": clients, "calendar": bool(data["calendar"]), "trouble": data["trouble"], "keys": len(data["keys"]), "looked": data["looked"], "now": t, "other": list(other.values())[:12]}
+    coming = []
+    for s in data["shoots"]:
+        i = whose(s["who"])
+        c = data["clients"].get(i)
+        if c and s["end"] > t and len(coming) < 6 and not c.get("hidden"):
+            asks = c.get("remind", True) and c["token"] and c["packs"] and t < ask_time(s)
+            coming.append({"id": i, "name": c["name"], "when": when_text(s["start"]), "answer": answer_of(c, s), "asks": day_text(ask_time(s)).split(", ")[1] if asks else ""})
+    return {"coming": coming, "clients": clients, "calendar": bool(data["calendar"]), "trouble": data["trouble"], "keys": len(data["keys"]), "looked": data["looked"], "now": t, "other": list(other.values())[:12]}
 
 
 ACTIONS = """state, no value: all clients, sessions left, last and next shoots
@@ -754,7 +907,9 @@ left, {"id": client name, "size": 8, "left": 3}: correct the number, as of now""
 def summary():
     on = [c for c in data["clients"].values() if c["packs"] and not c.get("hidden")]
     low = [c["name"] for c in on if balance(c)["left"] < 2]
-    line = "Set it up" if not on or not data["calendar"] else "Calendar problem" if data["trouble"] and now() - data["looked"] > 6 * HOUR else \
+    soon = next(((c, s) for s in data["shoots"] for c in [data["clients"].get(whose(s["who"]))] if c and s["start"] > now() and s["start"] - now() < DAY + 2 * HOUR and answer_of(c, s) in ("yes", "no", "wait")), None)
+    answer = "{} {}".format(soon[0]["name"], {"yes": "confirmed, " + clock_text(soon[1]["start"]), "no": "can't make it", "wait": "hasn't answered"}[answer_of(*soon)]) if soon else ""
+    line = "Set it up" if not on or not data["calendar"] else "Calendar problem" if data["trouble"] and now() - data["looked"] > 6 * HOUR else answer if answer else \
         (low[0] if len(low) == 1 else "{} clients".format(len(low))) + " almost done" if low else "sessions left"
     return {"line": line, "big": str(sum(max(0, balance(c)["left"]) for c in on)) if on else "", "ok": True, "inside": True, "piece": "calendar", "notes": data["notes"][:5], "actions": ACTIONS}
 
@@ -808,6 +963,7 @@ def main():
     load()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Page)
     threading.Thread(target=loop, daemon=True).start()
+    threading.Thread(target=ears_loop, daemon=True).start()
     print("Sessions is running", flush=True)
     server.serve_forever()
 
