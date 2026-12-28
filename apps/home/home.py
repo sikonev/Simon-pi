@@ -231,7 +231,10 @@ class Apps:
                                     "inside": s.get("inside") is True, "piece": s.get("piece") if s.get("piece") in CHOICE else "", "actions": str(s.get("actions", ""))[:2000]}
                 notes = [n for n in s.get("notes") or [] if isinstance(n, dict)][:5]
                 for n in notes:
-                    bot.tell("{}: {}".format(x["title"], str(n.get("text", ""))[:1500]))
+                    file = None
+                    if re.fullmatch(r"[\w .-]{1,60}\.csv", str(n.get("file", ""))):
+                        file = n["file"], str(self.ask_inside(name, "file", {"id": n.get("id")}).get("text", ""))
+                    bot.tell("{}: {}".format(x["title"], str(n.get("text", ""))[:1500]), file)
                 if notes:
                     self.ask_inside(name, "told", {"ids": [n.get("id") for n in notes]})
             except (OSError, ValueError, AttributeError):
@@ -463,9 +466,10 @@ class Bot:
         self.m.run("INSERT INTO chat(who, text, source, at) VALUES(?,?,?,?)", who, text, source, time.time())
         self.m.run("DELETE FROM chat WHERE id < (SELECT MAX(id) FROM chat) - 400")
 
-    def tell(self, text):
+    def tell(self, text, file=None):
+        """file: a name and its text. It goes to Telegram as an attachment."""
         self.log("bot", text, "news")
-        self.outbox = (self.outbox + [text])[-30:]
+        self.outbox = (self.outbox + [text] + ([file] if file else []))[-30:]
 
     def name(self):
         return self.m.get("title") or "Home"
@@ -995,6 +999,17 @@ class Telegram:
             for i in range(0, len(text), 4000):
                 self.call("sendMessage", {"chat_id": int(self.m.get("chat_id")), "text": text[i:i + 4000]})
 
+    def send_file(self, name, text):
+        edge = secrets.token_hex(16)
+        body = ('--{0}\r\ncontent-disposition: form-data; name="chat_id"\r\n\r\n{1}\r\n--{0}\r\ncontent-disposition: form-data; name="document"; filename="{2}"\r\n'
+                'content-type: text/csv\r\n\r\n{3}\r\n--{0}--\r\n').format(edge, int(self.m.get("chat_id")), name, text).encode()
+        q = urllib.request.Request("{}/bot{}/sendDocument".format(TELEGRAM, self.m.get("telegram_token")), body, {"content-type": "multipart/form-data; boundary=" + edge})
+        try:
+            with urllib.request.urlopen(q, timeout=60) as r:
+                r.read(100000)
+        except urllib.error.HTTPError as e:            # Telegram doesn't want it, so trying again doesn't help
+            raise ValueError(str(e.code))
+
     def send_waiting(self):
         while True:
             time.sleep(0.5)
@@ -1002,7 +1017,7 @@ class Telegram:
                 continue
             try:
                 if self.m.get("chat_id"):
-                    self.send(bot.outbox[0])
+                    self.send_file(*bot.outbox[0]) if isinstance(bot.outbox[0], tuple) else self.send(bot.outbox[0])
                 bot.outbox.pop(0)
             except ValueError:
                 bot.outbox.pop(0)

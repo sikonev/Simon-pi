@@ -1,11 +1,12 @@
 {
  "title": "Sessions",
  "about": "Counts the shoots in your calendar for each client's pack, and sends clients their balance and new reels in Telegram. Needs Dailies 1.2, so update Dailies first.",
- "version": "1.4",
- "news": "Clients can see all their planned shoots in their bot, from a button under the messages or from the menu.",
+ "version": "1.5",
+ "news": "A permanent history with a weekly report, booking for clients, and two days in a row can count as one session.",
  "main": "sessions.py",
  "packages": [
-  "python3-cryptography"
+  "python3-cryptography",
+  "python3-dateutil"
  ],
  "check": 8082,
  "port": 8082
