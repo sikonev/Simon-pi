@@ -436,6 +436,24 @@ def ask_words(c):
         {"yes": "Да, буду", "no": "Нет, не смогу", "yes_after": "Отлично, до встречи!", "no_after": "Хорошо, передам Семёну."}
 
 
+def days_word(c):
+    return "Shoot schedule" if c["lang"] == "en" else "Расписание съёмок"
+
+
+def days_message(c, i):
+    """All coming shoots of this one client. Nothing else from the calendar is ever shown to him."""
+    en, lines = c["lang"] == "en", []
+    for s in [s for s in data["shoots"] if whose(s["who"]) == i and s["end"] > now()][:20]:
+        d, a = local(s["start"]), answer_of(c, s)
+        day = day_text(s["start"]) if en else "{} {}, {}".format(d.day, MONTHS[d.month - 1], DAYS[d.weekday()])
+        time_ = ("{} to {}" if en else "с {} до {}").format(clock_text(s["start"]), clock_text(s["end"]))
+        note_ = {"yes": "confirmed" if en else "подтверждено", "no": "you can't make it" if en else "под вопросом"}.get(a, "")
+        lines.append("{}\n{}{}".format(day, time_, ", " + note_ if note_ else ""))
+    if not lines:
+        return "No shoots are planned yet." if en else "Пока съёмок в расписании нет."
+    return ("Our next shoots:" if en else "Ближайшие съёмки:") + "\n\n" + "\n\n".join(lines)
+
+
 def pack_message(c, i, size):
     """After he paid: the new pack, what he has now, and the next shoot. It's written for the moment after adding it."""
     n, d = balance(c)["left"], next((local(x["start"]) for x in data["shoots"] if x["start"] > now() and whose(x["who"]) == i), None)
@@ -456,7 +474,7 @@ def tell_mail(i):
     """What you sent with a button. If Telegram is away it stays here and goes out later."""
     c = data["clients"][i]
     while c.get("mail"):
-        deliver(c, c["mail"][0], all_videos(c))
+        deliver(c, c["mail"][0], all_videos(c), [(days_word(c), "days")])
         c["mail"].pop(0)
         save()
 
@@ -482,11 +500,11 @@ def reels_message(c, new, more):
 def deliver(c, text, button=("", ""), choice=None):
     """To the client when he is turned on, otherwise to Simon. The button sits under the message and opens a page."""
     if c["live"] and c["token"] and c["chat"]:
-        keys = [[{"text": button[0], "url": button[1]}]] if button[1] else [[{"text": a, "callback_data": b}] for a, b in choice or []]
+        keys = ([[{"text": button[0], "url": button[1]}]] if button[1] else []) + [[{"text": a, "callback_data": b}] for a, b in choice or []]
         return telegram(c["token"], "sendMessage", chat_id=c["chat"], text=text, parse_mode="HTML", link_preview_options={"is_disabled": True},
                  **({"reply_markup": {"inline_keyboard": keys}} if keys else {}))
     if c["token"]:
-        note("Test. {} would get:\n\n{}".format(c["name"], html.unescape(re.sub(r'<a href="([^"]+)">(.*?)</a>', r"\2: \1", text))) + ("\n\nButton: {}\n{}".format(*button) if button[1] else "\n\nButtons: {}".format(" / ".join(a for a, _ in choice)) if choice else ""))
+        note("Test. {} would get:\n\n{}".format(c["name"], html.unescape(re.sub(r'<a href="([^"]+)">(.*?)</a>', r"\2: \1", text))) + ("\n\nButton: {}\n{}".format(*button) if button[1] else "") + ("\n\n{}: {}".format("Buttons" if len(choice) > 1 else "Button", " / ".join(a for a, _ in choice)) if choice else ""))
     return None
 
 
@@ -518,7 +536,7 @@ def tell_balance(i):
     if any("missing" in x for x in c["sessions"].values()):
         return
     if balance(c)["left"] >= 0:
-        deliver(c, balance_message(c), all_videos(c))
+        deliver(c, balance_message(c), all_videos(c), [(days_word(c), "days")])
     for x in waiting:
         x["told"] = True
 
@@ -548,6 +566,13 @@ def ask_shoots(i):
             note("{} hasn't answered about the shoot at {} yet.".format(c["name"], when_text(s["start"])))
 
 
+def show_days(i):
+    c = data["clients"][i]
+    with lock:
+        text = days_message(c, i)
+    telegram(c["token"], "sendMessage", chat_id=c["chat"], text=text)
+
+
 def tapped(i, q):
     """The client pressed Yes or No."""
     c = data["clients"][i]
@@ -557,6 +582,8 @@ def tapped(i, q):
         telegram(c["token"], "answerCallbackQuery", callback_query_id=q["id"])      # stops the little clock on the button
     except (Problem, ConnectionError):
         pass
+    if chat == c["chat"] and what == "days":
+        return show_days(i)
     if chat != c["chat"] or what not in ("yes", "no"):
         return
     with sending, lock:
@@ -579,19 +606,28 @@ def listen(i, offset, wait=25):
     c["hook"] = bool((telegram(c["token"], "getWebhookInfo") or {}).get("url"))
     if c["hook"]:
         return offset
-    for u in telegram(c["token"], "getUpdates", offset=offset, timeout=wait, allowed_updates=["callback_query"]) or []:
-        offset = u["update_id"] + 1
-        if u.get("callback_query"):
-            tapped(i, u["callback_query"])
+    for u in telegram(c["token"], "getUpdates", offset=offset, timeout=wait, allowed_updates=["callback_query", "message"]) or []:
+        offset, m = u["update_id"] + 1, u.get("message") or {}
+        try:
+            if u.get("callback_query"):
+                tapped(i, u["callback_query"])
+            elif str((m.get("chat") or {}).get("id", "")) == c["chat"] and str(m.get("text", "")).split("@")[0].strip().lower() in ("/shoots", "/start", days_word(c).lower()):
+                show_days(i)
+        except (Problem, ConnectionError) as e:        # one answer that didn't get through must not come again and again
+            print("Answer:", e, flush=True)
     return offset
 
 
 def ear(i):
     """Listens as long as the client is turned on."""
-    offset, token = 0, data["clients"][i]["token"]
+    offset, token, menu = 0, data["clients"][i]["token"], ""
     while data["clients"][i]["live"] and data["clients"][i]["token"] == token:
         try:
-            offset = listen(i, offset)
+            c = data["clients"][i]
+            offset = listen(i, offset, 25 if menu == days_word(c) else 0)
+            if not c["hook"] and menu != days_word(c):     # the blue Menu button next to the message field
+                telegram(token, "setMyCommands", commands=[{"command": "shoots", "description": days_word(c)}])
+                menu = days_word(c)
             pause = 30 if data["clients"][i]["hook"] else 0.5
         except Exception as e:
             print("Listen:", i, type(e).__name__, flush=True)
@@ -882,7 +918,7 @@ def state():
         clients.append(dict(balance(c), id=i, name=c["name"], setup=not c["packs"], text=left_text(c), live=c["live"], hidden=bool(c.get("hidden")), lang=c["lang"], bot=c["bot"], chat=bool(c["chat"]), person=c["person"],
                             folder=bool(c["folder"]), folder_ok=c["files"] is not None, next=when_text(next_["start"]) if next_ else "", tonight=bool(waits), answer=answer_of(c, next_) if next_ else "", hook=c["live"] and bool(c.get("hook")), remind=c.get("remind", True),
                             nos=[{"when": when_text(s["start"]), "code": c["asks"][ask_key(s)]["code"]} for s in nos],
-                            ask=ask_message(c, next_ or {"start": t + DAY}), ask_keys=[ask_words(c)["yes"], ask_words(c)["no"]],
+                            ask=ask_message(c, next_ or {"start": t + DAY}), ask_keys=[ask_words(c)["yes"], ask_words(c)["no"]], days=days_message(c, i), days_word=days_word(c),
                             past=[{"day": day_text(x["start"]), "new": n} for x, n in sorted([(x, True) for x in c["sessions"].values()] + [(x, False) for x in c["old"]], key=lambda x: -x[0]["start"])[:12]],
                             message=balance_message(c) if c["packs"] and balance(c)["left"] >= 0 else "", link=all_videos(c)[0], renew={n: pack_message(dict(c, packs=c["packs"] + [{"size": n, "used": 0}]), i, n) for n in range(1, 13)} if c["bot"] and c["packs"] else {}, bad=[b[0].upper() + b[1:] for b in c["bad"].values()]))
     other = {}

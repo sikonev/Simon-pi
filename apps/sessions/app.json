@@ -1,8 +1,8 @@
 {
  "title": "Sessions",
  "about": "Counts the shoots in your calendar for each client's pack, and sends clients their balance and new reels in Telegram. Needs Dailies 1.2, so update Dailies first.",
- "version": "1.3",
- "news": "24 hours before a shoot the client gets a reminder with Yes and No. You get the answer in Telegram, and see it under Coming up and on the tile.",
+ "version": "1.4",
+ "news": "Clients can see all their planned shoots in their bot, from a button under the messages or from the menu.",
  "main": "sessions.py",
  "packages": [
   "python3-cryptography"
