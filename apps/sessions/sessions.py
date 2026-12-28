@@ -204,7 +204,7 @@ def report():
     for i, c in sorted(data["clients"].items(), key=lambda x: x[1]["born"]):
         if not c["packs"] or c.get("hidden"):
             continue
-        week = [h for h in everything if h["id"] == i and h["at"] > t - 7 * DAY and h["what"] in ("set", "pack", "counted", "back", "kept", "moved", "removed", "booked")]
+        week = [h for h in everything if h["id"] == i and h["at"] > t - 7 * DAY and h["what"] in ("set", "pack", "counted", "back", "kept", "moved", "removed", "booked", "confirmed", "declined")]
         planned = [p for p in projects(i) if p["start"] > t]
         lines.append("\n".join(["{}: {}".format(c["name"], left_text(c).lower())] + ["- " + h["text"] for h in week[-12:]] + (["- Next: " + "; ".join(whens(p) for p in planned[:3])] if planned else ["- No shoot planned"])))
     strange = sorted({s["who"] for s in data["shoots"] if not whose(s["who"]) and t - 7 * DAY < s["end"] <= t})
@@ -704,7 +704,10 @@ def days_message(c, i):
     en, lines = c["lang"] == "en", []
     for p in [p for p in projects(i) if p["end"] > now()][:20]:
         note_ = {"yes": "confirmed" if en else "подтверждено", "no": "you can't make it" if en else "под вопросом"}.get(answer_of(c, p), "")
-        lines.append("\n".join("{}\n{}".format(day_text(s["start"]) if en else ru_day(s["start"]), span(c, s["start"], s["end"])) for s in p["parts"]) + (", " + note_ if note_ else ""))
+        lines.append((p["start"], "\n".join("{}\n{}".format(day_text(s["start"]) if en else ru_day(s["start"]), span(c, s["start"], s["end"])) for s in p["parts"]) + (", " + note_ if note_ else "")))
+    for w in c.get("wishes", []):
+        lines.append((w["start"], "{}\n{}{}".format(day_text(w["start"]) if en else ru_day(w["start"]), span(c, w["start"], w["end"]), "" if w.get("ok") else ", waiting for Simon" if en else ", ждёт подтверждения")))
+    lines = [x for _, x in sorted(lines)]
     if not lines:
         return "No shoots are planned yet." if en else "Пока съёмок в расписании нет."
     return ("Our next shoots:" if en else "Ближайшие съёмки:") + "\n\n" + "\n\n".join(lines)
@@ -950,11 +953,40 @@ def booking(i, what, rest, message):
             c["wishes"] = [w for w in c["wishes"] if w["start"] != a]
             note("{} booked a shoot: {}. It's in your calendar.{}".format(c["name"], when, over))
         else:
-            stamp = lambda x: datetime.datetime.fromtimestamp(x, datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            link = "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode({"action": "TEMPLATE", "text": "Video Shoot for " + c["name"], "dates": stamp(a) + "/" + stamp(b)})
-            note("{} wants to book a shoot: {}.{}\n\nAdd it to your calendar, and {} gets the confirmation:\n{}\n\nIf it doesn't work for you, decline it on {}'s page in Sessions.".format(c["name"], when, over, c["name"], link, c["name"]))
+            note("{} wants to book a shoot: {}.{}\n\nOpen Sessions to confirm it or say no. Or add it to your calendar here, that confirms it too:\n{}".format(c["name"], when, over, add_link(c, a, b)))
         save()
     show(text + ("\n\nBooked. See you there!" if en else "\n\nЗаписано, до встречи!") if done else text + ("\n\nSent to Simon. You'll get the confirmation here." if en else "\n\nОтправлено Семёну. Подтверждение придёт сюда."))
+
+
+def add_link(c, a, b):
+    """Opens Google Calendar with the shoot filled in. He only has to save it."""
+    stamp = lambda x: datetime.datetime.fromtimestamp(x, datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    return "https://calendar.google.com/calendar/render?" + urllib.parse.urlencode({"action": "TEMPLATE", "text": "Video Shoot for " + c["name"], "dates": stamp(a) + "/" + stamp(b)})
+
+
+def wish_text(w):
+    return "{}, {} to {}".format(day_text(w["start"]), clock_text(w["start"]), clock_text(w["end"]))
+
+
+def confirmed(c, a, b):
+    return "{}: {}, {}.".format("Your shoot is confirmed" if c["lang"] == "en" else "Съёмка подтверждена", day_text(a) if c["lang"] == "en" else ru_day(a), span(c, a, b))
+
+
+def confirm(c, i, w):
+    """His yes. The client hears it right away. The shoot goes into the calendar, or he gets the link for it."""
+    done = False
+    try:
+        done = write_shoot(c, w["start"], w["end"])
+    except Exception as e:
+        print("Confirm:", type(e).__name__, flush=True)
+    if not w.get("ok"):
+        c["mail"] = c.get("mail", []) + [confirmed(c, w["start"], w["end"])]
+        log(i, "confirmed", "You confirmed {}".format(wish_text(w)), start=w["start"])
+    if done:
+        c["wishes"].remove(w)
+    else:
+        w.update(ok=True, asked=now())
+        note("{}, {} is confirmed. Tap here and then Save, so that it's in your calendar and gets counted:\n{}".format(c["name"], wish_text(w), add_link(c, w["start"], w["end"])))
 
 
 def calendar_id():
@@ -1008,9 +1040,16 @@ def settle_wishes():
             p = next((s for s in data["shoots"] if whose(s["who"]) == i and s["start"] < w["end"] and s["end"] > w["start"]), None)
             if p:
                 c["wishes"].remove(w)
-                c["mail"] = c.get("mail", []) + ["{}: {}, {}.".format("Your shoot is confirmed" if c["lang"] == "en" else "Съёмка подтверждена", day_text(p["start"]) if c["lang"] == "en" else ru_day(p["start"]), span(c, p["start"], p["end"]))]
-            elif w["start"] < now():
+                if not w.get("ok") or abs(p["start"] - w["start"]) > 60:
+                    c["mail"] = c.get("mail", []) + [confirmed(c, p["start"], p["end"])]
+            elif w["end"] < now() if w.get("ok") else w["start"] < now():
                 c["wishes"].remove(w)
+                if w.get("ok"):                        # confirmed, but he never saved it in the calendar
+                    log(i, "removed", "Confirmed shoot was never in the calendar: {}. Not counted".format(when_text(w["start"])), start=w["start"], end=w["end"], sid="booked-{}".format(int(w["start"])))
+                    note("{}'s confirmed shoot on {} isn't in your calendar, so I didn't count it. If it happened, open {} in Sessions and tap Count it in the history.".format(c["name"], day_text(w["start"]), c["name"]))
+            elif w.get("ok") and (now() - w["asked"] > DAY or w["start"] - now() < 26 * HOUR and now() - w["asked"] > 6 * HOUR) and MORNING[0] <= local(now()).hour < NIGHT:
+                w["asked"] = now()
+                note("{}, {} is confirmed but still not in your calendar. Tap here and then Save:\n{}".format(c["name"], wish_text(w), add_link(c, w["start"], w["end"])))
 
 
 def tapped(i, q):
@@ -1335,9 +1374,16 @@ def act(action, v, home=False, chat=False):
         elif action == "slots":
             c["slots"] = read_slots(v.get("slots", "")) if v.get("on") is not False else []
             data["writer_look"] = 0
+        elif action == "confirm":
+            w = next((w for w in c.get("wishes", []) if str(int(w["start"])) == str(v.get("code"))), None)
+            if not w:
+                raise Problem("This request isn't here any more. It may already be in your calendar.")
+            confirm(c, i, w)
+            c["wait"].pop("mail", None)
         elif action == "decline":
             for w in [w for w in c.get("wishes", []) if str(int(w["start"])) == str(v.get("code"))]:
                 c["wishes"].remove(w)
+                log(i, "declined", "You said no to {}".format(wish_text(w)), start=w["start"])
                 c["mail"] = c.get("mail", []) + [("That time doesn't work: {}, {}. Please choose another one." if c["lang"] == "en" else "Это время не подходит: {}, {}. Выбери, пожалуйста, другое.").format(day_text(w["start"]) if c["lang"] == "en" else ru_day(w["start"]), span(c, w["start"], w["end"]))]
         elif action == "remind":
             c["remind"] = v.get("on") is True
@@ -1396,7 +1442,7 @@ def state():
         waits = [p for p in past if p not in nos]
         clients.append(dict(balance(c), id=i, name=c["name"], setup=not c["packs"], text=left_text(c), live=c["live"], hidden=bool(c.get("hidden")), lang=c["lang"], bot=c["bot"], chat=bool(c["chat"]), person=c["person"],
                             folder=bool(c["folder"]), folder_ok=c["files"] is not None, next=whens(next_) if next_ else "", pair=bool(c.get("pair")), slots=", ".join("{} to {}".format(*(clock_text(x) for x in slot_time(local(t).date(), z))) for z in c.get("slots") or []), book_word=book_word(c),
-                            wishes=[{"when": "{}, {} to {}".format(day_text(w["start"]), clock_text(w["start"]), clock_text(w["end"])), "code": str(int(w["start"]))} for w in c.get("wishes", [])], tonight=bool(waits), answer=answer_of(c, next_) if next_ else "", hook=c["live"] and bool(c.get("hook")), remind=c.get("remind", True),
+                            wishes=[{"when": wish_text(w), "code": str(int(w["start"])), "ok": bool(w.get("ok"))} for w in c.get("wishes", [])], tonight=bool(waits), answer=answer_of(c, next_) if next_ else "", hook=c["live"] and bool(c.get("hook")), remind=c.get("remind", True),
                             nos=[{"when": whens(s), "code": c["asks"][ask_key(s)]["code"]} for s in nos],
                             ask=ask_message(c, next_ or {"start": t + DAY, "parts": [{"start": t + DAY}]}), ask_keys=[ask_words(c)["yes"], ask_words(c)["no"]], days=days_message(c, i), days_word=days_word(c),
                             past=[{"at": day_text(h["at"]), "text": h["text"], "left": h["left"], "code": h["n"] if h["what"] in ("removed", "back") and h["start"] < t and h["at"] > t - 45 * DAY and h["at"] >= c["since"] and h["sid"] not in have else ""}
