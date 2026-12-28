@@ -6,6 +6,7 @@ The apps on my Raspberry Pi.
 |---|---|
 | `apps/home` | Dailies, the main dashboard. New small apps are made in its chat and stay on the Pi. |
 | `apps/footage` | Copies footage from Dropbox to the SSD and the NAS. It only copies. |
+| `apps/sessions` | Counts shoots from the calendar for each client, and sends clients their balance and new reels. |
 | `apps/system` | The app manager. Installs apps and updates, only after a yes. |
 
 `pi.json` lists the versions and the fingerprint of every file. The Pi reads it every 10 minutes, and installs nothing by itself.

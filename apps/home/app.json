@@ -1,8 +1,8 @@
 {
  "title": "Dailies",
  "about": "The main dashboard. Makes new apps in the chat.",
- "version": "1.1",
- "news": "The ad blocker has its own tile: what it blocked, on which devices, and a pause button.",
+ "version": "1.2",
+ "news": "Bigger apps such as Sessions can open inside Dailies, and you can ask about them in the chat.",
  "main": "home.py",
  "packages": [
   "python3-pil"

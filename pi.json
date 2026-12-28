@@ -24,8 +24,8 @@
  "home": {
   "title": "Dailies",
   "about": "The main dashboard. Makes new apps in the chat.",
-  "version": "1.1",
-  "news": "The ad blocker has its own tile: what it blocked, on which devices, and a pause button.",
+  "version": "1.2",
+  "news": "Bigger apps such as Sessions can open inside Dailies, and you can ask about them in the chat.",
   "main": "home.py",
   "packages": [
    "python3-pil"
@@ -37,11 +37,27 @@
    "apprun.py": "587cd21717c126f44e43b6e0c0ad5f9712cab96434b9265c3ff2249b92c34b5d",
    "dm-bold.ttf": "8ebcec3959e3eca7cf60d4876a0408ad8a1bc8607fc876c7a55b9b1e614d4621",
    "dm.ttf": "b677deba85c8e23af8999534c3340fbffaa1b1edad11c437e4d484579e30c9f9",
-   "home.py": "ed9b8764002de8f1a487972d45cdba332c23f86f0b18b2863c051a102f173381",
+   "home.py": "2f2898f43e4c4edbc81fa553ad10406d3badc4e4d8c345afebece22fb49b4fc9",
    "kit.css": "002404ae2684094ca1d005d1ba6372d89f702615854ec7b594d00e1192fc3062",
    "page.html": "4cc97514c9b7e03c2143905eb4766a14bbb4ab02d4cae4e6651067f93b11eff0",
    "widget.js": "fcb002920d0bff26b9b54f4380a5259f9c00ebdb932ef27c7b3f9fe7e42fa81e",
    "widget.py": "5a73f646d0f065e8ec4f97310a0bc62f010ee540f8b3fd03f6ac7f18e7493b99"
+  }
+ },
+ "sessions": {
+  "title": "Sessions",
+  "about": "Counts the shoots in your calendar for each client's pack, and sends clients their balance and new reels in Telegram. Needs Dailies 1.2, so update Dailies first.",
+  "version": "1.0",
+  "news": "The first version.",
+  "main": "sessions.py",
+  "packages": [
+   "python3-cryptography"
+  ],
+  "check": 8082,
+  "port": 8082,
+  "files": {
+   "page.html": "4cc72a2e65a9a4d4b29225e1cd3c139b7b28625c4e5030222fafcf0495eab49f",
+   "sessions.py": "82603939d4774f628b428dab180199a9ffe369c4b2da54e26ed3259c7944699c"
   }
  },
  "system": {
