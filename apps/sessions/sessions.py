@@ -939,23 +939,14 @@ def booking(i, what, rest, message):
             return show("This time was just taken. Choose another one." if en else "Это время уже занято. Выбери другое.", [other])
         c["wishes"] = c.get("wishes", []) + [{"start": a, "end": b, "at": now(), "message": message}]
         save()
-    done = False
-    try:
-        done = write_shoot(c, a, b)
-    except Exception as e:
-        print("Booking:", type(e).__name__, flush=True)
-    with sending, lock:
-        planned = len([p for p in projects(i) if p["end"] > now() and p["start"] != a]) + 1
+    with sending, lock:                                # nothing is booked without Simon's yes
+        planned = len([p for p in projects(i) if p["end"] > now()]) + len(c["wishes"])
         over = " It's more than the pack covers, so talk about a new one." if c["packs"] and planned > balance(c)["left"] else ""
-        when = "{}, {} to {}".format(day_text(a), clock_text(a), clock_text(b))
-        log(i, "booked", "{} {}: {}".format(c["name"], "booked" if done else "asked to book", when), start=a)
-        if done:
-            c["wishes"] = [w for w in c["wishes"] if w["start"] != a]
-            note("{} booked a shoot: {}. It's in your calendar.{}".format(c["name"], when, over))
-        else:
-            note("{} wants to book a shoot: {}.{}\n\nOpen Sessions to confirm it or say no. Or add it to your calendar here, that confirms it too:\n{}".format(c["name"], when, over, add_link(c, a, b)))
+        when = wish_text({"start": a, "end": b})
+        log(i, "booked", "{} asked to book: {}".format(c["name"], when), start=a)
+        note("{} wants to book a shoot: {}.{}\n\nOpen Sessions and tap Confirm{}".format(c["name"], when, over, ", and it's in your calendar." if data["writer"] else " or say no. Or add it to your calendar here, that confirms it too:\n" + add_link(c, a, b)))
         save()
-    show(text + ("\n\nBooked. See you there!" if en else "\n\nЗаписано, до встречи!") if done else text + ("\n\nSent to Simon. You'll get the confirmation here." if en else "\n\nОтправлено Семёну. Подтверждение придёт сюда."))
+    show(text + ("\n\nSent to Simon. You'll get the confirmation here." if en else "\n\nОтправлено Семёну. Подтверждение придёт сюда."))
 
 
 def add_link(c, a, b):
@@ -982,7 +973,7 @@ def confirm(c, i, w):
     if not w.get("ok"):
         c["mail"] = c.get("mail", []) + [confirmed(c, w["start"], w["end"])]
         log(i, "confirmed", "You confirmed {}".format(wish_text(w)), start=w["start"])
-    if done:
+    if done:                                           # it's in his calendar already, so there is nothing left to do
         c["wishes"].remove(w)
     else:
         w.update(ok=True, asked=now())
@@ -1380,6 +1371,14 @@ def act(action, v, home=False, chat=False):
                 raise Problem("This request isn't here any more. It may already be in your calendar.")
             confirm(c, i, w)
             c["wait"].pop("mail", None)
+        elif action == "writer":
+            data["writer_look"] = 0
+            look_writer()
+            if not data["writer"]:
+                raise Problem("I can't add to your calendar yet. " + ("Google may need a minute after you share it." if data["keys"] else "The calendar key is missing."))
+            for k, x in data["clients"].items():       # what he has confirmed already goes in now
+                for w in [w for w in x.get("wishes", []) if w.get("ok")]:
+                    confirm(x, k, w)
         elif action == "decline":
             for w in [w for w in c.get("wishes", []) if str(int(w["start"])) == str(v.get("code"))]:
                 c["wishes"].remove(w)
