@@ -16,8 +16,8 @@
  "footage": {
   "title": "Footage",
   "about": "Copies footage from Dropbox to the SSD and the NAS.",
-  "version": "2.0",
-  "news": "Only footage now. The Pi, apps and updates moved to the main dashboard.",
+  "version": "2.1",
+  "news": "New button in each project: Only back up to the NAS, for projects you already edited.",
   "main": "footage_bot.py",
   "packages": [
    "python3-pil"
@@ -25,8 +25,8 @@
   "check": 8081,
   "port": 8081,
   "files": {
-   "footage_bot.py": "78369faf2b0e0f0a90f2dc16cad4ff70d8effac31ebb166563573eaf69ee82aa",
-   "page.html": "393851d7961ba5311ed4c56405d7c25cf55fa3f98703bb764df971aba6212a44",
+   "footage_bot.py": "46d8bd751edca767a08ce3baca2cfe158b602ca1150151b1fae5c9e4dddbc590",
+   "page.html": "7e14cf6f3cbeef73d2f9852f843a13184148379279b1641ba73387892215d784",
    "sans-bold.ttf": "5def7ff5133fe260af2142b4de58901fd637eab4e7fb86b81f1d5b48e000b17f",
    "sans.ttf": "3d3879c7b75cc9ef6efacd3651931df7aee8af2524d82a09f0f9053bf16e92f0",
    "serif-italic.ttf": "108f958ff6b8c52ecd943fc091ac009c22639229145fefeed66491554c13436b",

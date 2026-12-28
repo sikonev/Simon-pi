@@ -14,6 +14,7 @@ WHERE FILES GO
   ProRes 422 (.mov)                -> Editing, then a ProRes LT version is made in Backup
   RED RAW outside HQ/ELQ           -> skipped, because you edit the colorist's 422
   Aerials, Audio, .drp, other files -> both
+  Backup only (already edited)     -> just what belongs in Backup. A 422 still passes through Editing, because the LT is made from it
   On the NAS each project gets a folder in the current year: Backup/2027/Client - Address
 """
 import base64, datetime, difflib, hashlib, hmac, ipaddress, json, os, re, secrets, shutil, signal
@@ -268,15 +269,19 @@ class Bot:
                 want["backup"][p] = s
             elif k == "mov":
                 want["lt"][p] = s
-        for t in want:
-            if only and t != only:
-                want[t] = {}
+        rawonly = bool(raw and not want["editing"])
+        if only == "backup":                          # already edited: the SSD only gets the 422 that an LT is made from
+            want["editing"] = dict(want["lt"])
+        elif only:
+            want["backup"], want["lt"] = {}, {}
         alive = {r["path"] for r in rows if r["in_dropbox"]}
         left = {t: {p: s for p, s in f.items() if ("backup" if t == "lt" else t, p) not in have} for t, f in want.items()}
         for t in ("editing", "backup"):               # gone from Dropbox: nothing to copy anymore
             left[t] = {p: s for p, s in left[t].items() if p in alive}
         left["lt"] = {p: s for p, s in left["lt"].items() if p in alive or ("editing", p) in have}
-        return {"want": want, "left": left, "raw": raw, "no_archive": bool(hq - elq), "elq_editing": bool(elq - hq)}
+        if only == "backup":
+            left["editing"] = {p: s for p, s in left["editing"].items() if p in left["lt"]}
+        return {"want": want, "left": left, "raw": raw, "rawonly": rawonly, "no_archive": bool(hq - elq), "elq_editing": bool(elq - hq)}
 
     def add_copy(self, name, target, path, size, how):
         self.m.run("INSERT OR REPLACE INTO copies VALUES(?,?,?,?,?,?)", name, target, path, size, how, time.time())
@@ -362,7 +367,7 @@ class Bot:
     def begin(self, name, one=False):
         plan = self.plan(name)
         if not any(plan["left"].values()):
-            if plan["raw"] and not plan["want"]["editing"]:
+            if plan["rawonly"]:
                 self.tell("{}\nThe RAW is uploaded. I'm waiting for the 422.".format(name), "raw:" + name)
             else:
                 self.m.run("UPDATE projects SET status='done' WHERE name=?", name)
@@ -539,7 +544,16 @@ class Bot:
         if row["status"] != "copying" or plan["left"]["editing"] or plan["left"]["backup"]:
             return
         lines = []
-        if "ready" not in row["told"] and plan["want"]["editing"]:
+        if row["only"] == "backup":
+            if not plan["left"]["lt"]:
+                lines = ["Backed up: " + name]
+                if plan["want"]["backup"]:
+                    lines.append("NAS: {}, {}".format(count_text(len(plan["want"]["backup"])), size_text(sum(plan["want"]["backup"].values()))))
+                if plan["want"]["lt"]:
+                    lines.append("LT on the NAS: {}, checked. The backup doesn't need the 422 on the SSD anymore.".format(count_text(len(plan["want"]["lt"]))))
+                if plan["no_archive"]:
+                    lines.append("Careful: there's HQ without an ELQ, so that footage is not on the NAS.")
+        elif "ready" not in row["told"] and plan["want"]["editing"]:
             lines = ["Ready: " + name]
             for t in ("editing", "backup"):
                 if plan["want"][t]:
@@ -699,7 +713,7 @@ class Bot:
             if not os.path.isdir(top):
                 continue
             index = self.archive_index(name)
-            safe = not any(plan["left"].values()) and not plan["no_archive"] and all(
+            safe = not plan["left"]["backup"] and not plan["left"]["lt"] and not plan["no_archive"] and all(
                 any(z == s for z, _ in index.get(os.path.basename(p), [])) for p, s in plan["want"]["backup"].items()) and all(
                 os.path.basename(p) in index for p in plan["want"]["lt"])
             size = own = 0
@@ -741,7 +755,7 @@ class Bot:
             return "I can't read the NAS right now. I'll keep trying."
 
     def do_help(self, _):
-        return ("You can write to me normally. For example:\n- status\n- projects\n- download Smith 12 Oak\n- copy Smith only to the NAS, one file first\n- skip this one\n"
+        return ("You can write to me normally. For example:\n- status\n- projects\n- download Smith 12 Oak\n- copy Smith only to the NAS, one file first\n- back up Smith (already edited, so only the NAS)\n- skip this one\n"
                 "- how much space is left?\n- is anything missing?\n- what can I delete?\n- finished Smith (you delivered it)\n- pause LT / resume LT\n- pause / resume (everything)\n- retry\n"
                 "I only copy. I never delete, move or overwrite your files.")
 
@@ -878,9 +892,10 @@ class Bot:
     def do_download(self, query):
         if isinstance(query, str):
             low = query.lower()
-            only = re.search(r"\b(only|just)\b", low)
+            edited = bool(re.match(r"\W*((please|only|just|can you)\s+)*back ?up\b", low))
+            only = edited or re.search(r"\b(only|just)\b", low)
             query = {"project": query, "one": bool(re.search(r"\b(one|first|test|single) file\b", low)),
-                     "only": ("backup" if re.search(r"\b(nas|backup)\b", low) else "editing" if re.search(r"\bssd\b", low) else "") if only else ""}
+                     "edited": edited, "only": ("backup" if edited or re.search(r"\b(nas|back ?up)\b", low) else "editing" if re.search(r"\bssd\b", low) else "") if only else ""}
         name, ask = self.pick(query["project"], "download", query)
         return ask or self.offer(name, query)
 
@@ -895,7 +910,7 @@ class Bot:
         row = self.project(name)
         only = wish.get("only") if wish.get("only") in ("editing", "backup") else ""
         sub = self.safe_folder(wish.get("sub")) or row["sub"] or ""
-        if row["status"] in ("copying", "one"):
+        if row["status"] in ("copying", "one") and not (only == "backup" and row["only"] != "backup"):
             return name + "\nI'm already working on it."
         try:
             self.remember(name, self.list_files(name))
@@ -906,6 +921,10 @@ class Bot:
             return name + "\nThis one is done. If something is missing, write \"retry\"."
         lines = [name] + ["{}: {}, {}".format(NAMES[t], size_text(sum(plan["left"][t].values())), self.in_words(
             {self.part_of(p, plan["raw"]) for p in plan["left"][t]})) for t in PLACES if plan["left"][t]]
+        if only == "backup" and plan["left"]["editing"]:
+            lines.append("The 422 has to be on the SSD while I make the LT from it. The backup doesn't need it afterwards.")
+        if only == "backup" and plan["no_archive"]:
+            lines.append("Careful: some HQ has no ELQ in Dropbox. HQ doesn't go to the NAS, so that footage won't be backed up.")
         if plan["left"]["lt"]:
             lines.append("LT to make for the NAS: up to {}".format(count_text(len(plan["left"]["lt"]))))
         if plan["left"]["backup"] or plan["left"]["lt"]:
@@ -918,11 +937,22 @@ class Bot:
         if one:
             _, path, size = self.one_file(plan)
             lines.append("Test first: only {}, {}. Then I ask you before the rest.".format(os.path.basename(path), size_text(size)))
-        self.question = {"kind": "start", "name": name, "at": time.time(), "only": only, "sub": sub, "one": one}
+        self.question = {"kind": "start", "name": name, "at": time.time(), "only": only, "sub": sub, "one": one, "edited": bool(wish.get("edited")) and only == "backup"}
         return "\n".join(lines + ["Start?"])
 
+    def wants(self, q):
+        """Remember where a project goes. Backup only means that you edited it already. A copy for the SSD means that you will edit it."""
+        only, name = q.get("only", ""), q["name"]
+        self.m.run("UPDATE projects SET only=?, sub=? WHERE name=?", only, q.get("sub", ""), name)
+        if q.get("edited") or (only != "backup" and not q.get("rest")):
+            self.m.run("UPDATE projects SET finished=? WHERE name=?", "1" if q.get("edited") else "0", name)
+        now = self.now
+        if only == "backup" and now and now["project"] == name and now["target"] == "editing":
+            self.stop_copy.set()                      # it goes on with what the NAS needs
+        self.fresh = self.counted = 0
+
     def start(self, q):
-        self.m.run("UPDATE projects SET only=?, sub=? WHERE name=?", q.get("only", ""), q.get("sub", ""), q["name"])
+        self.wants(q)
         self.begin(q["name"], q.get("one", False))
 
     def do_skip(self, query):
@@ -1139,12 +1169,12 @@ class Bot:
                         p[key][0] += f["path"] not in plan["left"][t]
             c = compare.get(name)
             year = self.on_nas.get(name)
-            files[name] = {"n": name, "st": status, "dbx": True, "ssd": name in self.on_ssd, "nas": bool(year), "sub": r["sub"] or "", "fin": r["finished"] == "1", "y": year or (r["year"] if status in ("copying", "one") else None),
+            files[name] = {"n": name, "st": status, "dbx": True, "ssd": name in self.on_ssd, "nas": bool(year), "sub": r["sub"] or "", "only": r["only"] or "", "fin": r["finished"] == "1", "y": year or (r["year"] if status in ("copying", "one") else None),
                            "size": sum(f["size"] for f in mine), "count": len(mine), "parts": sorted(parts.values(), key=lambda p: PARTS.index(p["k"])),
-                           "miss": [c["missing"], c["total"]] if c else None, "rawonly": bool(plan["raw"] and not plan["want"]["editing"])}
+                           "miss": [c["missing"], c["total"]] if c else None, "rawonly": plan["rawonly"]}
             if status == "waiting":
                 waiting.append({"n": name, "why": "The 422 isn't in Dropbox yet" if files[name]["rawonly"] else "Waiting for the upload to finish"})
-            if (status == "done" or (status == "copying" and "ready" in r["told"])) and name in self.on_ssd and r["finished"] != "1":
+            if (status == "done" or (status == "copying" and "ready" in r["told"])) and name in self.on_ssd and r["finished"] != "1" and r["only"] != "backup":
                 what = [p for p in ("422", "HQ", "MOV clips", "ELQ") if parts.get(p, {"ssd": [0, 0]})["ssd"][1]]
                 ready.append({"n": name, "what": (what[0] if what else "Footage") + " on the SSD"})
             one = self.one_file(plan) if status == "one" else None
@@ -1154,7 +1184,7 @@ class Bot:
                     if one:
                         left = want = {one[1]: one[2]} if t == one[0] else {}
                     if left and not jobs[t]:
-                        jobs[t] = {"n": name, "what": "From the 422" if t == "lt" else self.in_words({self.part_of(p, plan["raw"]) for p in want}),
+                        jobs[t] = {"n": name, "what": "From the 422" if t == "lt" else "Only to make the LT from" if t == "editing" and r["only"] == "backup" else self.in_words({self.part_of(p, plan["raw"]) for p in want}),
                                    "total": sum(want.values()), "had": sum(want.values()) - sum(left.values()),
                                    "clips": [len(want) - len(left), len(want)],
                                    "landed": t != "lt" or any(p not in plan["left"]["editing"] for p in left),
@@ -1295,17 +1325,26 @@ class Bot:
             return self.widget_setup()
         if not self.project(name) or (name not in self.names() and action not in ("finished", "open")):
             return "This project isn't in Dropbox anymore."
+        nas = data.get("where") == "backup"           # the button "Only back up to the NAS"
         if action == "look":
             with self.lock:
                 row = self.project(name)
-                text = self.offer(name, {"only": row["only"]} if row["status"] == "asked" else None)
+                text = self.offer(name, {"only": "backup", "edited": True} if nas else {"only": row["only"]} if row["status"] == "asked" else None)
                 ok, self.question = bool(self.question and self.question.get("name") == name), None
             self.fresh = 0
             return {"text": "\n".join(l for l in text.split("\n")[1:] if l != "Start?"), "ok": ok}
         if action == "start":
             row = self.project(name)
+            if nas:
+                q = {"name": name, "only": "backup", "sub": row["sub"] or "", "edited": True}
+                if row["status"] == "waiting":        # the upload is still running: only remember it
+                    self.wants(q)
+                    return "OK. When the upload is finished, I'll copy it only to the NAS."
+                self.start(q)
+                self.fresh = 0
+                return "Started. Telegram will tell you when it's on the NAS."
             keep = row["status"] == "asked"           # the rest after a first file: same places as before
-            self.start({"name": name, "only": (row["only"] or "") if keep else "", "sub": row["sub"] or ""})
+            self.start({"name": name, "only": (row["only"] or "") if keep else "", "sub": row["sub"] or "", "rest": keep})
             self.fresh = 0
             return "Started. Telegram will tell you when it's ready."
         if action in ("finished", "open"):
@@ -1320,7 +1359,7 @@ class Bot:
 
 # ------------------------------------------------------------------ simple words
 STOP = set("the a an new project projects please me my to for of from and download get copy grab can you i want footage "
-           "it that this last latest one скачай проект новый загрузи".split())
+           "it that this last latest one back up backup скачай проект новый загрузи".split())
 WORDS = [("finished", r"\b(finished|delivered)\b"),
          ("clean", r"\b(delete|clean|clear|remove|free up)\b|удалить|очист"),
          ("check", r"\b(missing|check|compare|complete)\b|не хватает|проверь|сравни"),
@@ -1330,7 +1369,7 @@ WORDS = [("finished", r"\b(finished|delivered)\b"),
          ("status", r"\b(status|progress|downloading|copying|how long|ready|what are you doing)\b|статус|сколько осталось|готов"),
          ("retry", r"\b(retry|try again)\b|попробуй|повтор"),
          ("space", r"\b(space|free|full|room|storage|terabytes?|tb)\b|мест"),
-         ("download", r"\b(download|get|copy|grab|start)\b|скача|загруз"),
+         ("download", r"\b(download|get|copy|grab|start|back ?up)\b|скача|загруз"),
          ("projects", r"\b(projects?|list|new)\b|проект|список"),
          ("help", r"\b(help|hi|hello|hey|commands)\b|/start|помощь|помоги|привет")]
 
@@ -1369,6 +1408,8 @@ How his footage works:
 - HQ goes to the SSD (shared folder Editing). ELQ goes to the NAS hard drives (shared folder Backup / year / project name). HQ never goes to the NAS.
 - When there is no HQ, ELQ goes to both. Aerials and audio go to both.
 - RED RAW stays in Dropbox and is never copied, because he edits the colorist's ProRes 422. The 422 goes to the SSD and you make an LT version of it for the NAS.
+- A project he edited already can be backed up only: just what belongs on the NAS is copied. If it has a 422, that still goes to the SSD, because the LT is made from it.
+  It counts as finished then. His page has a button for this, "Only back up to the NAS", in each project.
 - The project folder on the NAS is made by itself when copying starts, with the project's Dropbox name. One more folder inside it, such as Footage, is possible.
 - Space on the SSD can be cleared when two things are true: the footage is completely on the NAS, and he told you the project is finished (delivered). You can't see his mail,
   so you don't know about deliveries by yourself. His own files in a project folder, such as exports, are not on the NAS, so mention them.
@@ -1400,6 +1441,7 @@ def ai_tools():
              contains=text("Only paths with this text, such as ELQ, Aerial or C012. Leave out for all.")),
         tool("plan_copy", "Make a plan to copy one project from Dropbox and show it to him. Copying starts after his yes.", ["project", "where"], project=project,
              where={"type": "string", "enum": ["both", "nas", "ssd"], "description": "nas when he talks only about ELQ or the backup, ssd when only about editing, otherwise both"},
+             already_edited={"type": "boolean", "description": "true only with where=nas, when he says that he edited or delivered it already"},
              one_file_first={"type": "boolean", "description": "true when he wants a test or one file first"},
              folder_inside=text("A folder inside the project folder on the NAS, only if he asked for one in this conversation")),
         tool("answer_open_question", "He said yes or no to the open question", ["yes"], yes={"type": "boolean"}),
@@ -1469,7 +1511,7 @@ def talk(text, b):
             if name == "skip_project":
                 return b.skip(n)
             b.question = None
-            card = b.offer(n, {"only": {"nas": "backup", "ssd": "editing"}.get(i.get("where"), ""), "one": i.get("one_file_first") is True, "sub": i.get("folder_inside")})
+            card = b.offer(n, {"only": {"nas": "backup", "ssd": "editing"}.get(i.get("where"), ""), "one": i.get("one_file_first") is True, "edited": i.get("already_edited") is True, "sub": i.get("folder_inside")})
             if b.question:
                 cards[:] = [card]
                 return "He sees this plan under your message, and it waits for his yes:\n" + card
