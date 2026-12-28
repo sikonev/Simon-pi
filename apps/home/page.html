@@ -143,9 +143,9 @@ try{if(tg)W.BackButton.onClick(close)}catch(e){}
 /* an app: its page sits in a closed frame and can only talk to its own part on the Pi */
 const bar=()=>{const a=S.apps.find(x=>x.id===openId);if(!a)return;$('v-c').style.visibility=a.made?'':'hidden';if(a.v!==frame?._v&&!a.busy&&frame){toast(a.title+' has a new version.');openApp(openId)}};
 async function openApp(id){const a=S.apps.find(x=>x.id===id);if(!a)return;
- if(!a.made){if(tg){try{W.openTelegramLink('https://t.me/'+a.bot)}catch(e){}}else location.href=location.protocol+'//'+location.hostname+':'+a.port+'/';return}
+ if(!a.made&&!a.inside){if(tg){try{W.openTelegramLink('https://t.me/'+a.bot)}catch(e){}}else location.href=location.protocol+'//'+location.hostname+':'+a.port+'/';return}
  if(a.busy&&!a.v)return chat();if(a.off)return edit(id);
- openId=id;if(frame)frame.remove();frame=null;$('view').setAttribute('aria-label',a.title);$('v-w').hidden=false;$('v-w').textContent='Opening';sheet('view',true);
+ openId=id;$('v-c').style.visibility=a.made?'':'hidden';if(frame)frame.remove();frame=null;$('view').setAttribute('aria-label',a.title);$('v-w').hidden=false;$('v-w').textContent='Opening';sheet('view',true);
  let r;try{r=await call('app',{app:id,open:true})}catch(e){r={error:"That didn't reach your Pi. Go back and try again."}}
  if(openId!==id)return;if(!r.html){$('v-w').textContent=r.error||'The app gave no page.';return}
  const f=document.createElement('iframe');f.setAttribute('sandbox','allow-scripts allow-forms');f.title=a.title;f._v=a.v;frame=f;

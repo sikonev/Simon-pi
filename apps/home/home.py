@@ -11,6 +11,7 @@ It can't see your footage. It doesn't delete anything: an app that you turn off 
 import ast, base64, glob, hashlib, hmac, ipaddress, json, os, re, secrets, shutil, socket, sqlite3, subprocess
 import threading, time, urllib.error, urllib.parse, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import adblock
 
 E = os.environ.get
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,6 +160,7 @@ class Apps:
     def __init__(self, memory):
         self.m, self.lines, self.building, self.lock = memory, {}, {}, threading.RLock()
         self.wishing = threading.Lock()
+        self.ads = adblock.AdBlock(memory)
         os.makedirs(MADE, exist_ok=True)
 
     def manager(self):
@@ -228,6 +230,7 @@ class Apps:
                 self.lines[name] = {"line": str(s.get("line", ""))[:90], "big": str(s.get("big", ""))[:8], "ok": s.get("ok") is not False, "bot": str(s.get("bot", ""))[:40], "bad": 0}
             except (OSError, ValueError, AttributeError):
                 self.miss(name)
+        self.ads.look()
         for slug, a in self.made().items():
             if a.get("off") or not a.get("v") or slug in self.building:
                 continue
@@ -259,6 +262,7 @@ class Apps:
                 l = self.lines.get(name, {"line": "Starting", "ok": True})
                 out.append({"id": name, "title": x["title"], "about": x["about"], "line": l["line"], "big": l.get("big", ""), "ok": l["ok"], "port": x.get("port"), "bot": l.get("bot", ""),
                             "piece": PIECES.get(name, "cubes"), "v": x["have"]})
+        out += self.ads.entry()
         for slug, a in self.made().items():
             if not a.get("v") and slug not in self.building:
                 continue
@@ -747,6 +751,7 @@ def ai_tools():
         tool("turn_app", "Turn an app that was made here on or off", ["app", "on"], app=app, on={"type": "boolean"}),
         tool("app_action", "Use an app that was made here", ["app", "action"], app=app, action=text("One of its actions"), value={"description": "The value for the action, in the form that is listed"}),
         tool("offer_update", "Show him an update or an app from the list. It waits for his yes.", app=text("Its name, or empty for whatever has an update")),
+        tool("ad_blocker", "The ad blocker of his home network: look at its numbers, pause it when a site is broken, or turn it on again.", ["do"], do={"type": "string", "enum": ["look", "pause", "resume"]}, minutes={"type": "integer", "description": "How long to pause, 1 to 180"}),
         tool("answer_open_question", "Only when his last message clearly answers the open question", ["yes"], yes={"type": "boolean"})]
 
 
@@ -807,6 +812,8 @@ def talk(b):
             return b.turn(i.get("app", ""), i.get("on") is True)
         if name == "offer_update":
             return card(b.offer_update(i.get("app") or ""))
+        if name == "ad_blocker":
+            return b.apps.ads.chat(i)
         if name == "app_action":
             slug, problem = b.one(i.get("app", ""))
             if problem:
@@ -1043,6 +1050,11 @@ def handle(path, data, home=False):
             html = f.read()
         v = hashlib.sha256(html.encode()).hexdigest()[:16]
         return {"v": v} if data.get("have") == v else {"v": v, "html": html}
+    if path == "app" and data.get("app") == "adblock":
+        if not data.get("open"):
+            return bot.apps.ads.call(str(data.get("action", "")), data.get("value"), home)
+        with open(os.path.join(HERE, "kit.css"), encoding="utf-8") as f:
+            return {"html": adblock.PAGE, "css": f.read()}
     if path == "app":                                 # the page inside an app talks to that app and to nothing else
         slug = str(data.get("app", ""))[5:]
         if slug not in bot.apps.made():

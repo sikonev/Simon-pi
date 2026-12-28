@@ -24,8 +24,8 @@
  "home": {
   "title": "Dailies",
   "about": "The main dashboard. Makes new apps in the chat.",
-  "version": "1.0",
-  "news": "The first version.",
+  "version": "1.1",
+  "news": "The ad blocker has its own tile: what it blocked, on which devices, and a pause button.",
   "main": "home.py",
   "packages": [
    "python3-pil"
@@ -33,12 +33,13 @@
   "check": 8080,
   "port": 8080,
   "files": {
+   "adblock.py": "d269dd283419e2fb172573842fca6f24f4f4d72f6aaad667b8a1e7cee5a14a1d",
    "apprun.py": "587cd21717c126f44e43b6e0c0ad5f9712cab96434b9265c3ff2249b92c34b5d",
    "dm-bold.ttf": "8ebcec3959e3eca7cf60d4876a0408ad8a1bc8607fc876c7a55b9b1e614d4621",
    "dm.ttf": "b677deba85c8e23af8999534c3340fbffaa1b1edad11c437e4d484579e30c9f9",
-   "home.py": "763a40bd3535814533435d427b6ea1feb74bb2aa168bcd945c8067ce6e566fc8",
+   "home.py": "ed9b8764002de8f1a487972d45cdba332c23f86f0b18b2863c051a102f173381",
    "kit.css": "002404ae2684094ca1d005d1ba6372d89f702615854ec7b594d00e1192fc3062",
-   "page.html": "03513b4532ae5cf2bd26f9ea8e021ce748f74633f85e0aaa596e834250ca42f1",
+   "page.html": "4cc97514c9b7e03c2143905eb4766a14bbb4ab02d4cae4e6651067f93b11eff0",
    "widget.js": "fcb002920d0bff26b9b54f4380a5259f9c00ebdb932ef27c7b3f9fe7e42fa81e",
    "widget.py": "5a73f646d0f065e8ec4f97310a0bc62f010ee540f8b3fd03f6ac7f18e7493b99"
   }

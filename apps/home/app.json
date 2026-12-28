@@ -1,8 +1,8 @@
 {
  "title": "Dailies",
  "about": "The main dashboard. Makes new apps in the chat.",
- "version": "1.0",
- "news": "The first version.",
+ "version": "1.1",
+ "news": "The ad blocker has its own tile: what it blocked, on which devices, and a pause button.",
  "main": "home.py",
  "packages": [
   "python3-pil"
