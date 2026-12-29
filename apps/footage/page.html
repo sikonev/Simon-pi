@@ -19,7 +19,7 @@ input{font:inherit;color:var(--ink);background:var(--card);border:1px solid #5a5
 .sp{display:flex;justify-content:space-between;align-items:baseline;gap:12px}.bar{height:6px;background:#3a3635;overflow:hidden}.bar i{display:block;height:100%;background:var(--hot);transition:width .6s}
 .job{padding:20px 0 22px;border-top:1px solid var(--line)}.job:first-child{border:0;padding-top:0}.job h1{font-size:32px}.job .num{font-size:44px}.job .bar{margin:14px 0 10px}
 .ad{display:block;font-weight:600;font-size:18px;line-height:1.3;text-wrap:pretty}.job .ad{margin:8px 0 1px}.st2{display:block;font-size:15px;line-height:1.35;text-wrap:pretty}
-.foot{align-items:center;margin-top:10px}.foot button{flex:none}.next .num{color:var(--dim)}.next .bar i{background:#8a8482}.job.next h1{color:var(--dim)}
+.qh{margin:18px 0 2px;font-weight:600}.list .qr{grid-template-columns:22px 1fr;gap:12px;align-items:baseline}.qr .num{font-size:20px;color:var(--dim)}.qr small{display:block}.foot{align-items:center;margin-top:10px}.foot button{flex:none}.next .num{color:var(--dim)}.next .bar i{background:#8a8482}.job.next h1{color:var(--dim)}
 #space>div{padding:12px 0 16px;border-top:1px solid var(--line)}#space>div:first-child{border:0}#space b{font-weight:600;font-size:18px}#space .bar{margin-top:10px}
 .list button{width:100%;border-width:1px 0 0;border-color:var(--line);border-radius:0;padding:14px 0;text-align:left;display:grid;gap:2px}.list button:first-child{border-top:0}
 .list button:hover .ad{color:var(--hot)}.list .lg{grid-template-columns:26px 1fr;gap:14px;align-items:start}.lg svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.lg small{display:block}.ok{color:#5fd39a}#find{margin:16px 0 6px}#files h2{margin:26px 0 4px}
@@ -72,10 +72,13 @@ const T={editing:['Copying to SSD','SSD','SSD copy'],backup:['Copying to NAS','N
 const IC={now:['Now','<path d="M12 4v11M7 10l5 5 5-5M4 20h16"/>'],files:['Files','<path d="M3 6h7l2 3h9v10H3z"/>'],ask:['Ask','<path d="M4 5h16v11H11l-5 4v-4H4z"/>']};
 function tabs(){for(const k in IC)$('v-'+k).hidden=!wide.matches&&tab!==k;if(wide.matches&&open)$('v-files').hidden=true;
  put('nav',Object.keys(IC).map(k=>`<button data-k="${k}" ${tab===k?'aria-current="page"':''}><svg viewBox="0 0 24 24" aria-hidden="true">${IC[k][1]}</svg>${IC[k][0]}</button>`).join(''))}
+const full={};
+function queue(j){const q=j.queue||[];if(!q.length)return '';const cut=full[j.t]?q:q.slice(0,5),lt=j.t==='lt',sum=q.reduce((a,x)=>a+(lt?x.clips:x.size),0);
+ return `<p class="qh">Next for the ${T[j.t][1]}</p><small>${many(q.length,'project')}, ${lt?many(sum,'clip'):size(sum)}</small><div class="list">${cut.map((x,i)=>`<button class="qr" data-n="${esc(x.n)}"><span class="num">${i+1}</span><span>${who(x.n)}<small>${lt?many(x.clips,'clip'):size(x.size)}${x.stuck?'. Had a problem, trying again later':''}</small></span></button>`).join('')}${q.length>cut.length?`<button data-more="${j.t}"><span class="ad">Show all ${q.length}</span></button>`:''}</div>`}
 function job(j){const t=T[j.t],p=j.total?Math.min(100,Math.floor(100*j.done/j.total)):0,show=j.on||j.done>0;
  const head=j.off?t[1]+' is paused':j.on?t[0]:j.stuck?t[1]+' had a problem':t[1]+' is next';
  const how=!j.total?'':j.t==='lt'?`${j.clips[0]} of ${many(j.clips[1],'clip')}`:show?pair(j.done,j.total):size(j.total);
- return `<div class="job ${j.on?'':'next'}"><div class="sp"><h1>${head}</h1>${show&&j.total?`<span class="num">${p}%</span>`:''}</div>${j.n?who(j.n)+`<small>${esc(j.what)}</small>`:''}${show&&j.total?`<div class="bar"><i style="width:${p}%"></i></div>`:''}<div class="sp foot"><small>${j.stuck&&!j.off?'I\'ll try again. Telegram has the details.':j.n?how+(j.on&&j.left?', '+left(j.left):''):'Nothing is waiting for it.'}</small><button data-p="${j.t}" data-on="${j.off?1:0}" class="${j.off?'go':''}" aria-label="${j.off?'Continue':'Pause'} ${t[2]}">${j.off?'Continue':'Pause'}</button></div></div>`}
+ return `<div class="job ${j.on?'':'next'}"><div class="sp"><h1>${head}</h1>${show&&j.total?`<span class="num">${p}%</span>`:''}</div>${j.n?who(j.n)+`<small>${esc(j.what)}</small>`:''}${show&&j.total?`<div class="bar"><i style="width:${p}%"></i></div>`:''}<div class="sp foot"><small>${j.stuck&&!j.off?'I\'ll try again. Telegram has the details.':j.n?how+(j.on&&j.left?', '+left(j.left):''):'Nothing is waiting for it.'}</small><button data-p="${j.t}" data-on="${j.off?1:0}" class="${j.off?'go':''}" aria-label="${j.off?'Continue':'Pause'} ${t[2]}">${j.off?'Continue':'Pause'}</button></div>${queue(j)}</div>`}
 const MARK={ok:['ok','Done','<circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/>'],bad:['err','Problem','<circle cx="12" cy="12" r="10"/><path d="M12 7v6M12 16.8v.1"/>'],kept:['dim','Check','<circle cx="12" cy="12" r="10"/><path d="M12 7v6M12 16.8v.1"/>'],part:['dim','Not complete','<circle cx="12" cy="12" r="10"/><path d="M8 12h8"/>']};
 let older=false;
 function hist(){const L=S.log||[],cut=older?L:L.slice(0,6);
@@ -99,7 +102,8 @@ function draw(){
  if(S.setup)setup(S.setup);if(open)sheet()}
 const said={copying:'Copying now',one:'Copying one file first',asked:'One file copied. Waiting for your OK',done:'Copied',skip:'Skipped',old:'Not copied by the Pi'};
 const going=f=>/^(waiting|copying|one)$/.test(f.st),nasOnly=f=>f.only==='backup';
-const state=f=>nasOnly(f)&&f.st==='copying'?'Backing up to the NAS':nasOnly(f)&&f.st==='done'?'Backed up':f.fin&&!going(f)&&f.st!=='asked'?'Finished':f.st==='waiting'?(f.rawonly?'Waiting for the 422':'Waiting for the upload'):said[f.st]||(f.y?'Archived in '+f.y:'On the SSD only');
+const queued=f=>f.st==='copying'&&S&&!S.jobs.some(j=>j.on&&j.n===f.n);
+const state=f=>queued(f)?(nasOnly(f)?'In the queue for the NAS':'In the queue'):nasOnly(f)&&f.st==='copying'?'Backing up to the NAS':nasOnly(f)&&f.st==='done'?'Backed up':f.fin&&!going(f)&&f.st!=='asked'?'Finished':f.st==='waiting'?(f.rawonly?'Waiting for the 422':'Waiting for the upload'):said[f.st]||(f.y?'Archived in '+f.y:'On the SSD only');
 function files(){const q=$('find').value.trim().toLowerCase(),L=F.filter(f=>f.n.toLowerCase().includes(q)),row=f=>`<button data-n="${esc(f.n)}">${who(f.n)}<small>${[state(f),f.dbx&&f.size?size(f.size):''].filter(Boolean).join(', ')}</small><small>${[f.dbx&&'Dropbox',f.ssd&&'SSD',f.nas&&'NAS'].filter(Boolean).join(', ')}</small></button>`;
  const a=L.filter(f=>f.dbx),b=L.filter(f=>!f.dbx),cut=all||q?b:b.slice(0,40);
  put('files',(a.length?`<h2>In Dropbox</h2><div class="list">${a.map(row).join('')}</div>`:'')+(b.length?`<h2>On your drives</h2><div class="list">${cut.map(row).join('')}${b.length>cut.length?`<button data-all="1"><span class="ad">Show all ${b.length}</span></button>`:''}</div>`:'')||`<p class="dim" style="padding-top:14px">${q?'No project with that name.':'No projects yet.'}</p>`)}
@@ -124,9 +128,10 @@ async function go(p,d={}){const me=++turn;try{const r=await call(p,{...d,v:V});i
 async function loop(){for(;;){if(!document.hidden)await go('state');await new Promise(r=>setTimeout(r,$('off').hidden?2000:5000))}}
 async function ask(t){if(busy||!S)return;busy=true;S.chat.push({who:'you',text:t});draw();$('log').scrollTop=1e6;const b=$('say').lastElementChild;b.disabled=true;await go('chat',{text:t});busy=false;draw();b.disabled=false;$('log').scrollTop=1e6}
 $('nav').onclick=e=>{const b=e.target.closest('button');if(b){tab=b.dataset.k;draw();if(tab==='ask')$('log').scrollTop=1e6}};
-$('jobs').onclick=async e=>{const b=e.target.closest('button');if(b){const k=b.dataset.p;b.disabled=true;await go('press',{action:b.dataset.on==='1'?'resume':'pause',task:k});b.disabled=false;document.querySelector(`[data-p="${k}"]`)?.focus()}};
+const show=n=>{open=n;note='';sure=false;sheet();if(open){$('sheet').firstElementChild.scrollTop=0;$('back').focus()}};
+$('jobs').onclick=async e=>{const b=e.target.closest('button');if(b?.dataset.n)return show(b.dataset.n);if(b?.dataset.more){full[b.dataset.more]=true;return draw()}if(b){const k=b.dataset.p;b.disabled=true;await go('press',{action:b.dataset.on==='1'?'resume':'pause',task:k});b.disabled=false;document.querySelector(`[data-p="${k}"]`)?.focus()}};
 $('check').onclick=()=>go('press',{action:'check'});$('find').oninput=files;
-$('ready').onclick=$('hist').onclick=$('missing').onclick=$('files').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.all){all=true;return files()}if(b.dataset.old){older=true;return hist()}open=b.dataset.n;note='';sure=false;sheet();if(open){$('sheet').firstElementChild.scrollTop=0;$('back').focus()}};
+$('ready').onclick=$('hist').onclick=$('missing').onclick=$('files').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.all){all=true;return files()}if(b.dataset.old){older=true;return hist()}show(b.dataset.n)};
 $('back').onclick=()=>{open=null;note='';$('sheet').hidden=true;tabs()};
 async function press(where){const f=F.find(x=>x.n===open),me=open;if(!f)return;$('ok').disabled=$('bk').disabled=true;
  const a=where?'look':sure?'start':going(f)?'skip':f.st==='done'&&!nasOnly(f)?(f.fin?'open':'finished'):'look',w=where||(a==='start'&&sure==='backup'?'backup':'');note=a==='look'?'Looking in Dropbox':'';sheet();const r=await go('press',{action:a,project:me,where:w});$('ok').disabled=$('bk').disabled=false;if(open!==me)return;

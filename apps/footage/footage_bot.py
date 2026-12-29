@@ -784,6 +784,12 @@ class Bot:
             more = sum(len(self.plan(n)["left"]["lt"]) for n in self.copying()) - 1
             if more > 0:
                 lines.append("{} more after that.".format(count_text(more)))
+        for t, j in self.view()["jobs"].items():
+            if j and j["queue"]:
+                q = j["queue"]
+                lines.append("Next for {}, {}:\n".format("the LT" if t == "lt" else "the " + NAMES[t], "1 project" if len(q) == 1 else "{} projects".format(len(q))) + "\n".join(
+                    "{}. {}, {}{}".format(i, x["n"], size_text(x["size"]) if t != "lt" else "1 clip" if x["clips"] == 1 else "{} clips".format(x["clips"]), ", had a problem, trying again later" if x["stuck"] else "")
+                    for i, x in enumerate(q[:10], 1)) + ("\nAnd {} more.".format(len(q) - 10) if len(q) > 10 else ""))
         lines += ["Waiting for the upload: " + r["name"] for r in self.m.run("SELECT name FROM projects WHERE status='waiting' AND in_dropbox=1")]
         lines += ["One file is copied. Should I copy the rest of {}?".format(r["name"]) for r in self.m.run("SELECT name FROM projects WHERE status='asked' AND in_dropbox=1")]
         return "\n".join(lines or ["Nothing to do right now. I'm watching Dropbox for new projects."])
@@ -1173,7 +1179,7 @@ class Bot:
             return self.cached
         self.fresh = time.time()
         files, ready, waiting = {}, [], []
-        jobs = {t: None for t in TASKS}
+        lines = {t: [] for t in TASKS}                # everything that waits for the SSD, the NAS and the LT, in order
         compare = {r["project"]: r for r in self.m.run("SELECT * FROM compare")}
         order = {n: i for i, n in enumerate(self.copying())}
         rows = self.m.run("SELECT * FROM projects WHERE in_dropbox=1 ORDER BY since DESC, name")
@@ -1206,12 +1212,17 @@ class Bot:
                     left, want = plan["left"][t], plan["want"][t]
                     if one:
                         left = want = {one[1]: one[2]} if t == one[0] else {}
-                    if left and not jobs[t]:
-                        jobs[t] = {"n": name, "what": "From the 422" if t == "lt" else "Only to make the LT from" if t == "editing" and r["only"] == "backup" else self.in_words({self.part_of(p, plan["raw"]) for p in want}),
-                                   "total": sum(want.values()), "had": sum(want.values()) - sum(left.values()),
+                    if left:
+                        lines[t].append({"n": name, "what": "From the 422" if t == "lt" else "Only to make the LT from" if t == "editing" and r["only"] == "backup" else self.in_words({self.part_of(p, plan["raw"]) for p in want}),
+                                   "total": sum(want.values()), "had": sum(want.values()) - sum(left.values()), "left": sum(left.values()),
                                    "clips": [len(want) - len(left), len(want)],
                                    "landed": t != "lt" or any(p not in plan["left"]["editing"] for p in left),
-                                   "stuck": any(k[0] == name and (k[1] == t or t == "lt" and k[1] in left) and v > time.time() for k, v in self.stuck.items())}
+                                   "stuck": any(k[0] == name and (k[1] == t or t == "lt" and k[1] in left) and v > time.time() for k, v in self.stuck.copy().items())})
+        jobs, now, enc = {}, self.now, self.encoding
+        for t, line in lines.items():                 # the one that is really running comes first, one with a problem goes last
+            busy = enc["project"] if t == "lt" and enc else now["project"] if now and now["target"] == t else None
+            line.sort(key=lambda j: (j["n"] != busy, j["stuck"]))
+            jobs[t] = dict(line[0], queue=[{"n": j["n"], "size": j["left"], "clips": j["clips"][1] - j["clips"][0], "stuck": j["stuck"]} for j in line[1:]]) if line else None
         for place, key in ((self.on_nas, "nas"), (self.on_ssd, "ssd")):
             for name in place:                        # finished long ago: only on your own drives
                 f = files.setdefault(name, {"n": name, "st": "", "dbx": False, "ssd": False, "nas": False, "y": None, "size": 0, "count": 0, "parts": [], "miss": None})
@@ -1241,7 +1252,7 @@ class Bot:
                     left = (j["total"] - done) / (part / enc["busy"])
             working = not off and (live or (t == "lt" and bool(j) and j["landed"] and not j["stuck"]))
             out.append({"t": t, "off": off, "on": working, "n": j.get("n"), "what": j.get("what"), "stuck": bool(j.get("stuck")) and not live,
-                        "done": round(done), "total": j.get("total", 0), "clips": j.get("clips"), "left": left and round(left)})
+                        "done": round(done), "total": j.get("total", 0), "clips": j.get("clips"), "left": left and round(left), "queue": j.get("queue", [])})
         return out
 
     def state(self, seen):
