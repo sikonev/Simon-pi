@@ -165,7 +165,7 @@ class Memory:
             CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY, who TEXT, text TEXT, source TEXT, at REAL);
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);""")
         have = {r["name"] for r in self.db.execute("PRAGMA table_info(projects)")}
-        for column in ("only", "sub", "finished"):    # only: '' = both places. sub: a folder inside the project on the NAS. finished: you delivered it
+        for column in ("only", "sub", "finished", "away"):    # away: on the page Put away. only: '' = both places. sub: a folder inside the project on the NAS. finished: you delivered it
             if column not in have:
                 self.db.execute("ALTER TABLE projects ADD COLUMN {} TEXT DEFAULT ''".format(column))
         self.db.commit()
@@ -372,7 +372,7 @@ class Bot:
             else:
                 self.m.run("UPDATE projects SET status='done' WHERE name=?", name)
             return
-        self.m.run("UPDATE projects SET status=?, asked=?, told='', year=? WHERE name=?", "one" if one else "copying", time.time(), self.pick_year(name), name)
+        self.m.run("UPDATE projects SET status=?, asked=?, told='', away='', year=? WHERE name=?", "one" if one else "copying", time.time(), self.pick_year(name), name)
         self.fresh = 0
         self.wake.set()
 
@@ -513,6 +513,9 @@ class Bot:
                         "--no-traverse", "--transfers", "4", "--stats", "1s", "--stats-log-level", "NOTICE", "--use-json-log"])
             self.now = {"project": name, "target": target, "done": 0, "total": sum(files.values()), "speed": 0}
             threading.Thread(target=self.watch_stop, args=(p,), daemon=True).start()
+            row = self.project(name)                  # you may have switched it off a moment ago
+            if row["status"] not in ("copying", "one") or (row["only"] == "editing" and target == "backup"):
+                self.stop_copy.set()
             last = None
             for line in p.stderr:
                 try:
@@ -553,6 +556,8 @@ class Bot:
                     lines.append("LT on the NAS: {}, checked. The backup doesn't need the 422 on the SSD anymore.".format(count_text(len(plan["want"]["lt"]))))
                 if plan["no_archive"]:
                     lines.append("Careful: there's HQ without an ELQ, so that footage is not on the NAS.")
+                self.m.run("UPDATE projects SET away='1' WHERE name=?", name)
+                lines.append("I moved it to Put away.")
         elif "ready" not in row["told"] and plan["want"]["editing"]:
             lines = ["✅ Ready: " + name]
             for t in ("editing", "backup"):
@@ -603,6 +608,9 @@ class Bot:
                     self.make_lt(name, path)
                 except (OSError, ValueError, KeyError, subprocess.SubprocessError) as e:
                     self.encoding = None
+                    row = self.project(name)
+                    if row["status"] != "copying" or row["only"] == "editing":
+                        return True                   # you switched it off: that isn't a problem
                     self.problem(name, path, "LT for {}: {}".format(os.path.basename(path), str(e)[:150]))
                 self.wake.set()
                 return True
@@ -696,7 +704,7 @@ class Bot:
             self.m.set("night", now.date())
             def job():
                 self.compare()
-                bad = self.m.run("SELECT c.project, c.missing FROM compare c JOIN projects p ON p.name=c.project WHERE c.missing>0 AND p.status='done'")
+                bad = self.m.run("SELECT c.project, c.missing FROM compare c JOIN projects p ON p.name=c.project WHERE c.missing>0 AND p.status='done' AND p.only!='editing'")
                 if bad:
                     self.tell("Night check: these are missing files on the NAS.\n" + "\n".join(
                         "- {}: {}".format(r["project"], count_text(r["missing"])) for r in bad) + "\nWrite \"retry\" and I'll copy them again.")
@@ -731,7 +739,7 @@ class Bot:
         return [p for p in self.on_the_ssd() if p["safe"] and p["finished"]]
 
     def mark(self, name, finished=True):
-        self.m.run("UPDATE projects SET finished=? WHERE name=?", "1" if finished else "0", name)
+        self.m.run("UPDATE projects SET finished=?, away=? WHERE name=?", "1" if finished else "0", "1" if finished else "", name)
         self.fresh = self.counted = 0
         if not finished:
             return "OK, {} is open again.".format(name)
@@ -755,7 +763,7 @@ class Bot:
             return "I can't read the NAS right now. I'll keep trying."
 
     def do_help(self, _):
-        return ("You can write to me normally. For example:\n- status\n- projects\n- download Smith 12 Oak\n- copy Smith only to the NAS, one file first\n- back up Smith (already edited, so only the NAS)\n- skip this one\n"
+        return ("You can write to me normally. For example:\n- status\n- projects\n- download Smith 12 Oak\n- copy Smith only to the NAS, one file first\n- back up Smith (already edited, so only the NAS)\n- skip this one\n- put away Smith (out of your way, files stay)\n- clear the queue\n"
                 "- how much space is left?\n- is anything missing?\n- what can I delete?\n- finished Smith (you delivered it)\n- pause LT / resume LT\n- pause / resume (everything)\n- retry\n"
                 "I only copy. I never delete, move or overwrite your files.")
 
@@ -975,9 +983,123 @@ class Bot:
         if self.now and self.now["project"] == name:
             self.stop_copy.set()
         if self.encoding and self.encoding["project"] == name:
-            self.signal_encoder(signal.SIGCONT)
-            self.signal_encoder(signal.SIGTERM)
+            self.stop_encoder()
         return "OK, I'll leave this one to you:\n{}\nFiles I already copied stay where they are.".format(name)
+
+    # ---- the switches: where should this project be?
+    def complete(self, name, full=None):
+        """Is everything there that belongs there? Says it for the SSD and for the NAS."""
+        full = full or self.plan(name, "")
+        want, left = full["want"], full["left"]
+        c = self.m.run("SELECT total,missing FROM compare WHERE project=?", name)
+        known = bool(c and c[0]["total"]) and self.project(name)["status"] not in ("waiting", "copying", "one")    # the last comparison is old while it's being copied
+        nas = bool((want["backup"] or want["lt"]) and not left["backup"] and not left["lt"] and not (known and c[0]["missing"] > 0))
+        return {"editing": bool(want["editing"] and not left["editing"] and name in self.on_ssd),
+                "backup": nas or (known and c[0]["missing"] <= 0)}
+
+    def switch(self, name, target, on):
+        """One switch on the page. On: copy it there. Off: stop copying there. Files that are already there stay."""
+        row = self.project(name)
+        if on:
+            try:
+                self.remember(name, self.list_files(name))
+            except OSError:
+                return "I can't reach Dropbox right now. Try again in a minute."
+            self.forget_lost(name, target)
+        full = self.plan(name, "")
+        belongs = full["want"]["editing"] if target == "editing" else full["want"]["backup"] or full["want"]["lt"]
+        if on and not belongs and any(full["want"].values()):
+            return "Nothing in this project goes to the {}.".format(NAMES[target])
+        here, busy = self.complete(name, full), row["status"] in ("waiting", "copying", "one")
+        want = {t: here[t] or (busy and (row["only"] or t) == t) for t in PLACES}
+        want[target] = on
+        if self.question and self.question.get("name") == name:
+            self.question = None
+        if not any(want.values()):
+            self.skip(name)
+            self.m.run("UPDATE projects SET only='' WHERE name=?", name)
+            return ""
+        only = "" if all(want.values()) else "editing" if want["editing"] else "backup"
+        self.m.run("UPDATE projects SET only=?, away='' WHERE name=?", only, name)
+        if on and target == "editing":                # a copy for the SSD means that you will edit it
+            self.m.run("UPDATE projects SET finished='0' WHERE name=?", name)
+        if on:
+            for k in [k for k in self.stuck.copy() if k[0] == name]:
+                self.stuck.pop(k, None)
+        now, enc = self.now, self.encoding
+        if now and now["project"] == name and not want[now["target"]]:
+            self.stop_copy.set()
+        if enc and enc["project"] == name and not want["backup"]:
+            self.stop_encoder()
+        if row["status"] == "waiting" or not any(full["want"].values()):
+            self.m.run("UPDATE projects SET status='waiting' WHERE name=?", name)     # starts by itself when the upload is finished
+        elif row["status"] != "copying":
+            self.begin(name)
+        self.fresh = self.counted = 0
+        self.wake.set()
+        return ""
+
+    def forget_lost(self, name, target):
+        """You cleared it from the SSD, or it's gone from the NAS: then it has to be copied again."""
+        if not connected(target):
+            return
+        try:
+            if target == "editing":
+                top = self.base(name, "editing")
+                gone = [c["path"] for c in self.m.run("SELECT path FROM copies WHERE project=? AND target='editing'", name) if not os.path.exists(os.path.join(top, c["path"]))]
+            else:
+                index = self.archive_index(name)
+                gone = [c["path"] for c in self.m.run("SELECT path FROM copies WHERE project=? AND target='backup'", name) if os.path.basename(c["path"]) not in index]
+        except OSError:
+            return
+        for path in gone:
+            self.m.run("DELETE FROM copies WHERE project=? AND target=? AND path=?", name, target, path)
+
+    def stop_encoder(self):
+        self.signal_encoder(signal.SIGCONT)
+        self.signal_encoder(signal.SIGTERM)
+
+    def drop(self, name):
+        """Out of the queue. What is already copied stays, and a place that is complete still counts."""
+        here = self.complete(name)
+        self.skip(name)
+        if any(here.values()):
+            self.m.run("UPDATE projects SET status='done', only=? WHERE name=?", "" if all(here.values()) else "editing" if here["editing"] else "backup", name)
+        else:
+            self.m.run("UPDATE projects SET only='' WHERE name=?", name)
+        for k in [k for k in self.stuck.copy() if k[0] == name]:
+            self.stuck.pop(k, None)
+        self.fresh = 0
+
+    def running(self):
+        return {x["project"] for x in (self.now, self.encoding) if x}
+
+    def clear_queue(self):
+        """Everything that waits. The project that is being copied right now goes on."""
+        busy = self.running()
+        names = [r["name"] for r in self.m.run("SELECT name FROM projects WHERE status IN ('copying','one')") if r["name"] not in busy]
+        for name in names:
+            self.drop(name)
+        return len(names)
+
+    def put_away(self, name, on=True):
+        if not on:
+            self.m.run("UPDATE projects SET away='', finished='0' WHERE name=?", name)
+            self.fresh = self.counted = 0
+            return "{} is back in your projects.".format(name)
+        if self.project(name)["status"] in ("waiting", "copying", "one"):
+            self.drop(name)
+        self.m.run("UPDATE projects SET away='1' WHERE name=?", name)
+        self.fresh = 0
+        return "Put away: {}. No files were touched.".format(name)
+
+    def do_unqueue(self, _):
+        n = self.clear_queue()
+        return "The queue is empty now. I took out {}. Files I already copied stay where they are.".format("1 project" if n == 1 else "{} projects".format(n)) if n else "Nothing is waiting in the queue."
+
+    def do_away(self, query):
+        name, ask = self.pick(re.sub(r"(?i)\b(put|away|forget|hide|about)\b|убери|спрячь", " ", query), "away")
+        return ask or self.put_away(name)
 
     def find(self, query, names=None):
         names = self.names() if names is None else names
@@ -1066,7 +1188,7 @@ class Bot:
         if q["kind"] == "which" and low.isdigit() and 1 <= int(low) <= len(q["names"]):
             self.question = None
             name = q["names"][int(low) - 1]
-            return self.offer(name, q.get("wish")) if q["verb"] == "download" else self.skip(name)
+            return self.offer(name, q.get("wish")) if q["verb"] == "download" else self.put_away(name) if q["verb"] == "away" else self.skip(name)
         return None
 
     def details(self, name):
@@ -1178,7 +1300,7 @@ class Bot:
         if self.cached and time.time() - self.fresh < 3:
             return self.cached
         self.fresh = time.time()
-        files, ready, waiting = {}, [], []
+        files, ready, waiting, queue = {}, [], [], []
         lines = {t: [] for t in TASKS}                # everything that waits for the SSD, the NAS and the LT, in order
         compare = {r["project"]: r for r in self.m.run("SELECT * FROM compare")}
         order = {n: i for i, n in enumerate(self.copying())}
@@ -1198,12 +1320,20 @@ class Bot:
                         p[key][0] += f["path"] not in plan["left"][t]
             c = compare.get(name)
             year = self.on_nas.get(name)
-            files[name] = {"n": name, "st": status, "dbx": True, "ssd": name in self.on_ssd, "nas": bool(year), "sub": r["sub"] or "", "only": r["only"] or "", "fin": r["finished"] == "1", "y": year or (r["year"] if status in ("copying", "one") else None),
+            full, busy = plan if not r["only"] else self.plan(name, ""), status in ("waiting", "copying", "one")
+            here, place = self.complete(name, full), {}
+            for t, key, tasks in (("editing", "ssd", ("editing",)), ("backup", "nas", ("backup", "lt"))):
+                total, rest = (sum(len(full[x][k]) for k in tasks) for x in ("want", "left"))
+                place[key] = {"on": busy and (r["only"] or t) == t, "ok": here[t], "all": total, "have": total - rest,
+                              "left": sum(sum(full["left"][k].values()) for k in tasks)}
+            if place["ssd"]["have"] and name not in self.on_ssd and not busy and connected("editing"):
+                place["ssd"].update(have=0, left=sum(full["want"]["editing"].values()), gone=True)        # you cleared it
+            files[name] = {"pl": place, "thru": busy and r["only"] == "backup" and bool(plan["want"]["editing"]), "away": r["away"] == "1" and not busy, "n": name, "st": status, "dbx": True, "ssd": name in self.on_ssd, "nas": bool(year), "sub": r["sub"] or "", "only": r["only"] or "", "fin": r["finished"] == "1", "y": year or (r["year"] if status in ("copying", "one") else None),
                            "size": sum(f["size"] for f in mine), "count": len(mine), "parts": sorted(parts.values(), key=lambda p: PARTS.index(p["k"])),
                            "miss": [c["missing"], c["total"]] if c else None, "rawonly": plan["rawonly"]}
             if status == "waiting":
                 waiting.append({"n": name, "why": "The 422 isn't in Dropbox yet" if files[name]["rawonly"] else "Waiting for the upload to finish"})
-            if (status == "done" or (status == "copying" and "ready" in r["told"])) and name in self.on_ssd and r["finished"] != "1" and r["only"] != "backup":
+            if (status == "done" or (status == "copying" and "ready" in r["told"])) and name in self.on_ssd and r["finished"] != "1" and r["away"] != "1" and r["only"] != "backup":
                 what = [p for p in ("422", "HQ", "MOV clips", "ELQ") if parts.get(p, {"ssd": [0, 0]})["ssd"][1]]
                 ready.append({"n": name, "what": (what[0] if what else "Footage") + " on the SSD"})
             one = self.one_file(plan) if status == "one" else None
@@ -1218,6 +1348,12 @@ class Bot:
                                    "clips": [len(want) - len(left), len(want)],
                                    "landed": t != "lt" or any(p not in plan["left"]["editing"] for p in left),
                                    "stuck": any(k[0] == name and (k[1] == t or t == "lt" and k[1] in left) and v > time.time() for k, v in self.stuck.copy().items())})
+        for name in order:                            # one list: each project once, with everywhere it still has to go
+            mine = {t: j for t in TASKS for j in lines[t] if j["n"] == name}
+            if mine:
+                queue.append({"n": name, "to": list(mine), "size": sum(j["left"] for t, j in mine.items() if t != "lt"), "clips": mine["lt"]["clips"][1] - mine["lt"]["clips"][0] if "lt" in mine else 0,
+                              "stuck": any(j["stuck"] for j in mine.values())})
+        queue.sort(key=lambda q: q["stuck"])
         jobs, now, enc = {}, self.now, self.encoding
         for t, line in lines.items():                 # the one that is really running comes first, one with a problem goes last
             busy = enc["project"] if t == "lt" and enc else now["project"] if now and now["target"] == t else None
@@ -1230,7 +1366,7 @@ class Bot:
                 f["y"] = f["y"] or self.on_nas.get(name)
         files = sorted(files.values(), key=lambda f: (not f["dbx"], -int(f["y"] or 9999), f["n"].lower()))
         self.cached = {"files": files, "v": hashlib.sha256(json.dumps(files).encode()).hexdigest()[:12],
-                       "ready": ready, "waiting": waiting, "jobs": jobs, "log": self.history()}
+                       "ready": ready, "waiting": waiting, "jobs": jobs, "queue": queue, "log": self.history()}
         return self.cached
 
     def jobs(self):
@@ -1262,11 +1398,14 @@ class Bot:
             rooms[t] = {"free": room.free, "total": room.total} if room else None
         d = self.dropbox_space
         rooms["dropbox"] = {"free": d["free"], "total": d["total"]} if d and d.get("free") is not None and d.get("total") else None
-        out = {"jobs": self.jobs(), "ready": view["ready"], "waiting": view["waiting"], "log": view["log"], "rooms": rooms, "v": view["v"],
+        jobs, off = self.jobs(), "(SELECT name FROM projects WHERE only='editing' OR away='1' OR status='skip')"
+        busy = {j["n"] for j in jobs if j["on"]}
+        out = {"jobs": jobs, "queue": [q for q in view["queue"] if q["n"] not in busy], "then": {q["n"]: q["to"] for q in view["queue"] if q["n"] in busy},
+               "left_out": self.m.run("SELECT COUNT(*) n FROM compare WHERE missing>0 AND project IN " + off)[0]["n"], "ready": view["ready"], "waiting": view["waiting"], "log": view["log"], "rooms": rooms, "v": view["v"],
                "clear": self.clear, "dropbox_error": bool(self.dropbox_error), "scanned": self.last_scan,
                "checking": self.checking, "thinking": self.thinking, "compared": float(self.m.get("compared", "0")),
                "missing": [dict(r) for r in self.m.run("SELECT project,total,missing FROM compare WHERE missing>0 AND project NOT IN "
-                   "(SELECT name FROM projects WHERE status IN ('copying','one','waiting')) ORDER BY project")],
+                   "(SELECT name FROM projects WHERE status IN ('copying','one','waiting')) AND project NOT IN " + off + " ORDER BY project")],
                "compared_files": self.m.run("SELECT COALESCE(SUM(total),0) n FROM compare")[0]["n"],
                "chat": [dict(r) for r in self.m.run("SELECT * FROM (SELECT id,who,text,at FROM chat ORDER BY id DESC LIMIT 40) ORDER BY id")]}
         if seen.get("v") != view["v"]:
@@ -1357,8 +1496,18 @@ class Bot:
             return ""
         if action == "widget":
             return self.widget_setup()
-        if not self.project(name) or (name not in self.names() and action not in ("finished", "open")):
+        if action == "clear":
+            self.clear_queue()
+            return ""
+        if not self.project(name) or (name not in self.names() and action not in ("finished", "open", "away", "back")):
             return "This project isn't in Dropbox anymore."
+        if action == "switch" and data.get("place") in PLACES:
+            return self.switch(name, data["place"], data.get("on") is True)
+        if action == "drop":
+            self.drop(name)
+            return ""
+        if action in ("away", "back"):
+            return self.put_away(name, action == "away")
         nas = data.get("where") == "backup"           # the button "Only back up to the NAS"
         if action == "look":
             with self.lock:
@@ -1394,7 +1543,9 @@ class Bot:
 # ------------------------------------------------------------------ simple words
 STOP = set("the a an new project projects please me my to for of from and download get copy grab can you i want footage "
            "it that this last latest one back up backup скачай проект новый загрузи".split())
-WORDS = [("finished", r"\b(finished|delivered)\b"),
+WORDS = [("unqueue", r"\b(clear|empty|clean|remove|delete|reset)\b.*\bqueue\b|очист\w* очеред"),
+         ("away", r"\b(put\b.*\baway|forget|hide)\b|убери|спрячь"),
+         ("finished", r"\b(finished|delivered)\b"),
          ("clean", r"\b(delete|clean|clear|remove|free up)\b|удалить|очист"),
          ("check", r"\b(missing|check|compare|complete)\b|не хватает|проверь|сравни"),
          ("skip", r"\b(skip|ignore|don'?t (copy|download))\b|пропусти|не качай"),
@@ -1443,7 +1594,8 @@ How his footage works:
 - When there is no HQ, ELQ goes to both. Aerials and audio go to both.
 - RED RAW stays in Dropbox and is never copied, because he edits the colorist's ProRes 422. The 422 goes to the SSD and you make an LT version of it for the NAS.
 - A project he edited already can be backed up only: just what belongs on the NAS is copied. If it has a 422, that still goes to the SSD, because the LT is made from it.
-  It counts as finished then. His page has a button for this, "Only back up to the NAS", in each project.
+  It counts as finished then.
+- On his page each project has two switches, SSD and NAS. Switched on means it's copied there. A project that only goes to the NAS moves to the page Put away when it's done. He can put away other projects too.
 - The project folder on the NAS is made by itself when copying starts, with the project's Dropbox name. One more folder inside it, such as Footage, is possible.
 - Space on the SSD can be cleared when two things are true: the footage is completely on the NAS, and he told you the project is finished (delivered). You can't see his mail,
   so you don't know about deliveries by yourself. His own files in a project folder, such as exports, are not on the NAS, so mention them.
@@ -1482,6 +1634,8 @@ def ai_tools():
         tool("mark_finished", "He delivered a project or is done editing it. Only then its space on the SSD counts as clearable. finished=false opens it again.", ["project"],
              project=project, finished={"type": "boolean"}),
         tool("skip_project", "Leave a project alone and don't copy it", ["project"], project=project),
+        tool("put_away", "Move a project to the page Put away, so it's out of his way. Files stay and nothing is copied. away=false brings it back.", ["project"], project=project, away={"type": "boolean"}),
+        tool("clear_queue", "Take every waiting project out of the queue, only when he asks for exactly that. The one that is being copied right now goes on."),
         tool("pause", "Pause one kind of work", ["task"], task=task), tool("resume", "Continue paused work", ["task"], task=task),
         tool("retry", "Try failed copies again now"), tool("compare_now", "Compare Dropbox with the NAS again. Takes a few minutes, the result comes as a message."),
         tool("install_app", "Offer to install an app or an update on this Pi. He confirms it first.", app=text("The app's name, or empty for whatever has an update"))]
@@ -1532,7 +1686,7 @@ def talk(text, b):
             done = [r["name"] for r in b.m.run("SELECT name FROM projects WHERE status='done'")]
             found = b.find(str(i.get("project", "")), done)
             return b.mark(found[0], i.get("finished") is not False) if len(found) == 1 else "Ask him which one: " + "; ".join(found or done)
-        if name in ("project_details", "list_files", "plan_copy", "skip_project"):
+        if name in ("project_details", "list_files", "plan_copy", "skip_project", "put_away"):
             n, problem = one(str(i.get("project", "")))
             if problem:
                 return problem
@@ -1544,6 +1698,8 @@ def talk(text, b):
                 return "{}, {}\n".format(count_text(len(files)), size_text(sum(files.values()))) + "\n".join("{} ({})".format(p, size_text(s)) for p, s in sorted(files.items())[:60])
             if name == "skip_project":
                 return b.skip(n)
+            if name == "put_away":
+                return b.put_away(n, i.get("away") is not False)
             b.question = None
             card = b.offer(n, {"only": {"nas": "backup", "ssd": "editing"}.get(i.get("where"), ""), "one": i.get("one_file_first") is True, "edited": i.get("already_edited") is True, "sub": i.get("folder_inside")})
             if b.question:
@@ -1557,6 +1713,8 @@ def talk(text, b):
             return b.settle(q, i.get("yes") is True)
         if name in ("pause", "resume"):
             return b.do(name, str(i.get("task", "")))
+        if name == "clear_queue":
+            return b.do_unqueue("")
         if name == "retry":
             return b.do_retry("")
         if name == "compare_now":
